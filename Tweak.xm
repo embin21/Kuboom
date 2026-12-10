@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #import <substrate.h>
 #import <mach-o/dyld.h>
+#import <dlfcn.h>
 #import <string.h>
 #import <stdint.h>
 #import <math.h>
@@ -32,6 +33,7 @@ static volatile int g_updateCalls = 0;
 static volatile int g_validateCalls = 0;
 static BOOL g_hookInstalled = NO;
 static NSString *g_hookStatusText = @"Hook: Dang cho khoi tao...";
+static NSString *g_scannedClassesSummary = @"Scan: Chua quet";
 
 // Bán kính vòng tròn tâm (có thể tăng/giảm trong menu)
 static CGFloat g_circleRadius = 18.0;
@@ -42,6 +44,184 @@ static const CGFloat kCircleStep = 6.0;
 #define MAX_PLAYERS 32
 static void* g_playerControllers[MAX_PLAYERS];
 static int g_playerCount = 0;
+
+// ==========================================
+// 2B. IL2CPP RUNTIME SCANNER (TÌM CLASS TRONG TRẬN)
+// ==========================================
+typedef void Il2CppDomain;
+typedef void Il2CppAssembly;
+typedef void Il2CppImage;
+typedef void Il2CppClass;
+typedef void Il2CppType;
+typedef void Il2CppObject;
+typedef void Il2CppArray;
+typedef void MethodInfo;
+
+typedef Il2CppDomain* (*fn_il2cpp_domain_get)(void);
+typedef const Il2CppAssembly** (*fn_il2cpp_domain_get_assemblies)(const Il2CppDomain* domain, size_t* size);
+typedef const Il2CppImage* (*fn_il2cpp_assembly_get_image)(const Il2CppAssembly* assembly);
+typedef const char* (*fn_il2cpp_image_get_name)(const Il2CppImage* image);
+typedef size_t (*fn_il2cpp_image_get_class_count)(const Il2CppImage* image);
+typedef Il2CppClass* (*fn_il2cpp_image_get_class)(const Il2CppImage* image, size_t index);
+typedef const char* (*fn_il2cpp_class_get_name)(Il2CppClass* klass);
+typedef const char* (*fn_il2cpp_class_get_namespace)(Il2CppClass* klass);
+typedef const Il2CppType* (*fn_il2cpp_class_get_type)(Il2CppClass* klass);
+typedef Il2CppObject* (*fn_il2cpp_type_get_object)(const Il2CppType* type);
+typedef const MethodInfo* (*fn_il2cpp_class_get_method_from_name)(Il2CppClass* klass, const char* name, int argsCount);
+typedef Il2CppObject* (*fn_il2cpp_runtime_invoke)(const MethodInfo* method, void* obj, void** params, Il2CppObject** exc);
+typedef uint32_t (*fn_il2cpp_array_length)(Il2CppArray* array);
+
+static BOOL g_il2cppApiReady = NO;
+static fn_il2cpp_domain_get p_domain_get = NULL;
+static fn_il2cpp_domain_get_assemblies p_domain_get_assemblies = NULL;
+static fn_il2cpp_assembly_get_image p_assembly_get_image = NULL;
+static fn_il2cpp_image_get_name p_image_get_name = NULL;
+static fn_il2cpp_image_get_class_count p_image_get_class_count = NULL;
+static fn_il2cpp_image_get_class p_image_get_class = NULL;
+static fn_il2cpp_class_get_name p_class_get_name = NULL;
+static fn_il2cpp_class_get_namespace p_class_get_namespace = NULL;
+static fn_il2cpp_class_get_type p_class_get_type = NULL;
+static fn_il2cpp_type_get_object p_type_get_object = NULL;
+static fn_il2cpp_class_get_method_from_name p_class_get_method_from_name = NULL;
+static fn_il2cpp_runtime_invoke p_runtime_invoke = NULL;
+static fn_il2cpp_array_length p_array_length = NULL;
+
+static void InitIl2CppScanAPI(void) {
+    if (g_il2cppApiReady) return;
+
+    p_domain_get = (fn_il2cpp_domain_get)dlsym(RTLD_DEFAULT, "il2cpp_domain_get");
+    p_domain_get_assemblies = (fn_il2cpp_domain_get_assemblies)dlsym(RTLD_DEFAULT, "il2cpp_domain_get_assemblies");
+    p_assembly_get_image = (fn_il2cpp_assembly_get_image)dlsym(RTLD_DEFAULT, "il2cpp_assembly_get_image");
+    p_image_get_name = (fn_il2cpp_image_get_name)dlsym(RTLD_DEFAULT, "il2cpp_image_get_name");
+    p_image_get_class_count = (fn_il2cpp_image_get_class_count)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
+    p_image_get_class = (fn_il2cpp_image_get_class)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+    p_class_get_name = (fn_il2cpp_class_get_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
+    p_class_get_namespace = (fn_il2cpp_class_get_namespace)dlsym(RTLD_DEFAULT, "il2cpp_class_get_namespace");
+    p_class_get_type = (fn_il2cpp_class_get_type)dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
+    p_type_get_object = (fn_il2cpp_type_get_object)dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
+    p_class_get_method_from_name = (fn_il2cpp_class_get_method_from_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+    p_runtime_invoke = (fn_il2cpp_runtime_invoke)dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
+    p_array_length = (fn_il2cpp_array_length)dlsym(RTLD_DEFAULT, "il2cpp_array_length");
+
+    if (p_domain_get && p_domain_get_assemblies && p_assembly_get_image &&
+        p_image_get_name && p_image_get_class_count && p_image_get_class &&
+        p_class_get_name && p_class_get_type && p_type_get_object &&
+        p_class_get_method_from_name && p_runtime_invoke && p_array_length) {
+        g_il2cppApiReady = YES;
+    }
+}
+
+static BOOL ContainsKeywordCaseInsensitive(const char *str) {
+    if (!str) return NO;
+    const char *keywords[] = {
+        "Player", "Character", "Bot", "Unit", "Actor",
+        "Controller", "Health", "Damage", "Weapon", "Match", "Battle"
+    };
+    size_t count = sizeof(keywords) / sizeof(keywords[0]);
+    for (size_t i = 0; i < count; i++) {
+        if (strcasestr(str, keywords[i]) != NULL) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static const MethodInfo* GetFindObjectsOfTypeMethod(void) {
+    if (!g_il2cppApiReady || !p_domain_get || !p_domain_get_assemblies || !p_assembly_get_image || !p_image_get_name) {
+        return NULL;
+    }
+
+    Il2CppDomain *domain = p_domain_get();
+    if (!domain) return NULL;
+
+    size_t asmCount = 0;
+    const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
+    if (!assemblies) return NULL;
+
+    for (size_t i = 0; i < asmCount; i++) {
+        const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
+        if (!img) continue;
+        const char *imgName = p_image_get_name(img);
+        if (imgName && strstr(imgName, "UnityEngine.CoreModule")) {
+            Il2CppClass *objClass = dlsym(RTLD_DEFAULT, "il2cpp_class_from_name")
+                ? ((Il2CppClass*(*)(const Il2CppImage*, const char*, const char*))dlsym(RTLD_DEFAULT, "il2cpp_class_from_name"))(img, "UnityEngine", "Object")
+                : NULL;
+            if (objClass) {
+                const MethodInfo *m = p_class_get_method_from_name(objClass, "FindObjectsOfType", 1);
+                if (m) return m;
+            }
+        }
+    }
+    return NULL;
+}
+
+static NSString* ScanActiveMatchClasses(void) {
+    InitIl2CppScanAPI();
+    if (!g_il2cppApiReady) {
+        return @"Scan: Khong tim thay IL2CPP API";
+    }
+
+    Il2CppDomain *domain = p_domain_get();
+    if (!domain) {
+        return @"Scan: Domain NULL";
+    }
+
+    const MethodInfo *findObjectsMethod = GetFindObjectsOfTypeMethod();
+    size_t asmCount = 0;
+    const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
+    if (!assemblies) {
+        return @"Scan: Assembly NULL";
+    }
+
+    NSMutableArray<NSString *> *hits = [NSMutableArray array];
+    int checkedClasses = 0;
+
+    for (size_t i = 0; i < asmCount; i++) {
+        const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
+        if (!img) continue;
+
+        const char *imgName = p_image_get_name(img);
+        if (!imgName || strstr(imgName, "Assembly-CSharp") == NULL) continue;
+
+        size_t clsCount = p_image_get_class_count(img);
+        for (size_t c = 0; c < clsCount; c++) {
+            Il2CppClass *klass = p_image_get_class(img, c);
+            if (!klass) continue;
+
+            const char *clsName = p_class_get_name(klass);
+            if (!ContainsKeywordCaseInsensitive(clsName)) continue;
+
+            checkedClasses++;
+            if (checkedClasses > 180) break;
+
+            uint32_t instanceCount = 0;
+            if (findObjectsMethod) {
+                const Il2CppType *clsType = p_class_get_type(klass);
+                Il2CppObject *typeObj = clsType ? p_type_get_object(clsType) : NULL;
+                if (typeObj) {
+                    void *args[1] = { typeObj };
+                    Il2CppObject *exc = NULL;
+                    Il2CppArray *arr = (Il2CppArray *)p_runtime_invoke(findObjectsMethod, NULL, args, &exc);
+                    if (!exc && arr) {
+                        instanceCount = p_array_length(arr);
+                    }
+                }
+            }
+
+            if (instanceCount > 0) {
+                [hits addObject:[NSString stringWithFormat:@"%s(%u)", clsName, instanceCount]];
+                NSLog(@"[KuboomScan] Active Class: %s | Instances: %u", clsName, instanceCount);
+                if (hits.count >= 6) break;
+            }
+        }
+        if (checkedClasses > 180 || hits.count >= 6) break;
+    }
+
+    if (hits.count == 0) {
+        return [NSString stringWithFormat:@"Scan (%d cls): 0 instance", checkedClasses];
+    }
+    return [NSString stringWithFormat:@"Scan: %@", [hits componentsJoinedByString:@", "]];
+}
 
 // Gọi hàm từ game
 static void* GetTransform(void* instance) {
@@ -157,6 +337,7 @@ static PassthroughWindow *g_win = nil;
 - (void)toggleMenu;
 - (void)decreaseCircle;
 - (void)increaseCircle;
+- (void)scanMatchClasses;
 - (void)handleDrag:(UIPanGestureRecognizer *)gesture;
 @end
 
@@ -211,6 +392,15 @@ static PassthroughWindow *g_win = nil;
     if (!g_hookBannerLabel) return;
     g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d Plr:%d",
         g_hookStatusText, g_updateCalls, g_validateCalls, g_playerCount];
+}
+
+- (void)refreshDebugText {
+    if (!g_debugLabel) return;
+    g_debugLabel.text = [NSString stringWithFormat:
+        @"[Debug]\nBase: 0x%lx | Plr: %d | Upd: %d | Val: %d\nESP: %@ | Aim: %@ | R: %.0f | Byp: %@\n%@",
+        g_base, g_playerCount, g_updateCalls, g_validateCalls,
+        g_ESP?@"ON":@"OFF", g_Aimbot?@"ON":@"OFF", g_circleRadius, g_Bypass?@"ON":@"OFF",
+        g_scannedClassesSummary];
 }
 
 - (void)setupUI {
@@ -272,9 +462,18 @@ static PassthroughWindow *g_win = nil;
     [self refreshCircleLabel];
 }
 
+- (void)scanMatchClasses {
+    g_scannedClassesSummary = @"Scan: Dang quet...";
+    [self refreshDebugText];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        g_scannedClassesSummary = ScanActiveMatchClasses();
+        [self refreshDebugText];
+    });
+}
+
 - (void)toggleMenu {
     if (!g_menuPanel) {
-        CGFloat w = 340, h = 415;
+        CGFloat w = 340, h = 445;
         g_menuPanel = [[UIView alloc] initWithFrame:CGRectMake((g_win.bounds.size.width - w)/2, (g_win.bounds.size.height - h)/2, w, h)];
         g_menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.1 alpha:0.95];
         g_menuPanel.layer.cornerRadius = 12;
@@ -300,7 +499,7 @@ static PassthroughWindow *g_win = nil;
         [closeBtn addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
         [g_menuPanel addSubview:closeBtn];
 
-        CGFloat startY = 60;
+        CGFloat startY = 56;
 
         // 1. ESP
         UILabel *lblESP = [[UILabel alloc] initWithFrame:CGRectMake(20, startY, 200, 30)];
@@ -311,30 +510,30 @@ static PassthroughWindow *g_win = nil;
         [g_menuPanel addSubview:swESP];
 
         // 2. Aimbot
-        UILabel *lblAim = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 40, 200, 30)];
+        UILabel *lblAim = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 38, 200, 30)];
         lblAim.text = @"Silent Aimbot"; lblAim.textColor = [UIColor whiteColor]; lblAim.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:lblAim];
-        UISwitch *swAim = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY + 40, 51, 31)];
+        UISwitch *swAim = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY + 38, 51, 31)];
         swAim.onTintColor = [UIColor greenColor]; [swAim addTarget:self action:@selector(toggleAimbot:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swAim];
 
         // 3. Bypass
-        UILabel *lblBypass = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 80, 200, 30)];
+        UILabel *lblBypass = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 76, 200, 30)];
         lblBypass.text = @"Bypass Server Check"; lblBypass.textColor = [UIColor whiteColor]; lblBypass.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:lblBypass];
-        UISwitch *swBypass = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY + 80, 51, 31)];
+        UISwitch *swBypass = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY + 76, 51, 31)];
         swBypass.onTintColor = [UIColor greenColor]; [swBypass addTarget:self action:@selector(toggleBypass:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swBypass];
 
         // 4. Tăng / Giảm Circle tâm
-        g_circleLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 122, 195, 30)];
+        g_circleLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 116, 195, 30)];
         g_circleLabel.text = [NSString stringWithFormat:@"Circle Size (R: %.0f)", g_circleRadius];
         g_circleLabel.textColor = [UIColor whiteColor];
         g_circleLabel.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:g_circleLabel];
 
         UIButton *btnMinus = [UIButton buttonWithType:UIButtonTypeSystem];
-        btnMinus.frame = CGRectMake(w - 115, startY + 122, 42, 30);
+        btnMinus.frame = CGRectMake(w - 115, startY + 116, 42, 30);
         btnMinus.backgroundColor = [UIColor colorWithRed:0.2 green:0.2 blue:0.24 alpha:1.0];
         btnMinus.layer.cornerRadius = 6;
         [btnMinus setTitle:@"-" forState:UIControlStateNormal];
@@ -344,7 +543,7 @@ static PassthroughWindow *g_win = nil;
         [g_menuPanel addSubview:btnMinus];
 
         UIButton *btnPlus = [UIButton buttonWithType:UIButtonTypeSystem];
-        btnPlus.frame = CGRectMake(w - 65, startY + 122, 42, 30);
+        btnPlus.frame = CGRectMake(w - 65, startY + 116, 42, 30);
         btnPlus.backgroundColor = [UIColor colorWithRed:0.2 green:0.2 blue:0.24 alpha:1.0];
         btnPlus.layer.cornerRadius = 6;
         [btnPlus setTitle:@"+" forState:UIControlStateNormal];
@@ -353,11 +552,24 @@ static PassthroughWindow *g_win = nil;
         [btnPlus addTarget:self action:@selector(increaseCircle) forControlEvents:UIControlEventTouchUpInside];
         [g_menuPanel addSubview:btnPlus];
 
+        // 5. Quét class đang có instance trong trận
+        UIButton *btnScan = [UIButton buttonWithType:UIButtonTypeSystem];
+        btnScan.frame = CGRectMake(20, startY + 154, w - 40, 32);
+        btnScan.backgroundColor = [UIColor colorWithRed:0.14 green:0.24 blue:0.16 alpha:1.0];
+        btnScan.layer.cornerRadius = 6;
+        btnScan.layer.borderWidth = 1;
+        btnScan.layer.borderColor = [UIColor greenColor].CGColor;
+        [btnScan setTitle:@"Scan Classes (In Match)" forState:UIControlStateNormal];
+        [btnScan setTitleColor:[UIColor greenColor] forState:UIControlStateNormal];
+        btnScan.titleLabel.font = [UIFont boldSystemFontOfSize:13];
+        [btnScan addTarget:self action:@selector(scanMatchClasses) forControlEvents:UIControlEventTouchUpInside];
+        [g_menuPanel addSubview:btnScan];
+
         // --- TAB DEBUG (TRẠNG THÁI) ---
-        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 162, w - 40, 120)];
-        g_debugLabel.numberOfLines = 6;
+        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 194, w - 40, 165)];
+        g_debugLabel.numberOfLines = 9;
         g_debugLabel.textColor = [UIColor yellowColor];
-        g_debugLabel.font = [UIFont fontWithName:@"Courier" size:12];
+        g_debugLabel.font = [UIFont fontWithName:@"Courier" size:11];
         g_debugLabel.text = @"[Debug]\nDang cho hook...";
         [g_menuPanel addSubview:g_debugLabel];
 
@@ -366,10 +578,7 @@ static PassthroughWindow *g_win = nil;
         // Cập nhật Debug & banner hook mỗi 1 giây
         [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
             [self refreshHookBanner];
-            g_debugLabel.text = [NSString stringWithFormat:
-                @"[Debug]\nBase: 0x%lx\nPlayers: %d | Upd: %d | Val: %d\nESP: %@ | Aim: %@ | R: %.0f\nBypass: %@",
-                g_base, g_playerCount, g_updateCalls, g_validateCalls,
-                g_ESP?@"ON":@"OFF", g_Aimbot?@"ON":@"OFF", g_circleRadius, g_Bypass?@"ON":@"OFF"];
+            [self refreshDebugText];
         }];
     }
     g_menuPanel.hidden = !g_menuPanel.hidden;
