@@ -590,10 +590,10 @@ static void InstallHooks(void) {
 static UIButton *g_fab = nil;
 static UIView *g_menuPanel = nil;
 static UIView *g_espOverlay = nil;
-static UILabel *g_debugLabel = nil; // Label hiển thị trạng thái trong menu
-static UILabel *g_circleLabel = nil; // Label hiển thị bán kính Circle
-static UILabel *g_hookBannerLabel = nil; // Thông báo hook hiển thị trên màn hình
-static CAShapeLayer *g_centerCircleLayer = nil; // Vòng tròn tâm xác nhận overlay
+static UILabel *g_debugLabel = nil;
+static UILabel *g_circleLabel = nil;
+static UILabel *g_hookBannerLabel = nil;
+static CAShapeLayer *g_centerCircleLayer = nil;
 
 @interface PassthroughWindow : UIWindow
 @end
@@ -773,7 +773,6 @@ static PassthroughWindow *g_win = nil;
         title.font = [UIFont boldSystemFontOfSize:20];
         [g_menuPanel addSubview:title];
 
-        // Nút Close
         UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         closeBtn.frame = CGRectMake(w - 50, 10, 40, 30);
         [closeBtn setTitle:@"X" forState:UIControlStateNormal];
@@ -784,7 +783,6 @@ static PassthroughWindow *g_win = nil;
 
         CGFloat startY = 54;
 
-        // 1. ESP
         UILabel *lblESP = [[UILabel alloc] initWithFrame:CGRectMake(20, startY, 200, 28)];
         lblESP.text = @"ESP (Box + Line)"; lblESP.textColor = [UIColor whiteColor]; lblESP.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:lblESP];
@@ -792,7 +790,6 @@ static PassthroughWindow *g_win = nil;
         swESP.onTintColor = [UIColor greenColor]; [swESP addTarget:self action:@selector(toggleESP:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swESP];
 
-        // 2. Aimbot
         UILabel *lblAim = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 35, 200, 28)];
         lblAim.text = @"Silent Aimbot"; lblAim.textColor = [UIColor whiteColor]; lblAim.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:lblAim];
@@ -800,7 +797,6 @@ static PassthroughWindow *g_win = nil;
         swAim.onTintColor = [UIColor greenColor]; [swAim addTarget:self action:@selector(toggleAimbot:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swAim];
 
-        // 3. Bypass
         UILabel *lblBypass = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 70, 200, 28)];
         lblBypass.text = @"Bypass Server Check"; lblBypass.textColor = [UIColor whiteColor]; lblBypass.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:lblBypass];
@@ -808,7 +804,6 @@ static PassthroughWindow *g_win = nil;
         swBypass.onTintColor = [UIColor greenColor]; [swBypass addTarget:self action:@selector(toggleBypass:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swBypass];
 
-        // 4. Auto Update theo trận
         UILabel *lblAuto = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 105, 200, 28)];
         lblAuto.text = @"Auto Update Match"; lblAuto.textColor = [UIColor whiteColor]; lblAuto.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:lblAuto];
@@ -817,7 +812,6 @@ static PassthroughWindow *g_win = nil;
         swAuto.onTintColor = [UIColor greenColor]; [swAuto addTarget:self action:@selector(toggleAutoUpdate:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swAuto];
 
-        // 5. Tăng / Giảm Circle tâm
         g_circleLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 142, 195, 28)];
         g_circleLabel.text = [NSString stringWithFormat:@"Circle Size (R: %.0f)", g_circleRadius];
         g_circleLabel.textColor = [UIColor whiteColor];
@@ -844,7 +838,6 @@ static PassthroughWindow *g_win = nil;
         [btnPlus addTarget:self action:@selector(increaseCircle) forControlEvents:UIControlEventTouchUpInside];
         [g_menuPanel addSubview:btnPlus];
 
-        // 6. Quét class đang có instance trong trận
         UIButton *btnScan = [UIButton buttonWithType:UIButtonTypeSystem];
         btnScan.frame = CGRectMake(20, startY + 178, w - 40, 30);
         btnScan.backgroundColor = [UIColor colorWithRed:0.14 green:0.24 blue:0.16 alpha:1.0];
@@ -857,7 +850,6 @@ static PassthroughWindow *g_win = nil;
         [btnScan addTarget:self action:@selector(scanMatchClasses) forControlEvents:UIControlEventTouchUpInside];
         [g_menuPanel addSubview:btnScan];
 
-        // --- TAB DEBUG (TRẠNG THÁI) ---
         g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 214, w - 40, 205)];
         g_debugLabel.numberOfLines = 12;
         g_debugLabel.textColor = [UIColor yellowColor];
@@ -867,7 +859,6 @@ static PassthroughWindow *g_win = nil;
 
         [g_win.rootViewController.view addSubview:g_menuPanel];
 
-        // Cập nhật Debug, banner hook & Auto-Update mỗi 2 giây
         [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
             AutoRefreshMatchEntities();
             [self refreshHookBanner];
@@ -917,7 +908,6 @@ static PassthroughWindow *g_win = nil;
     }
 }
 
-// --- LỚP VẼ ESP & AIMBOT TARGET ---
 - (void)setupESPOverlay {
     if (g_espOverlay) return;
     g_espOverlay = [[UIView alloc] initWithFrame:g_win.bounds];
@@ -928,7 +918,6 @@ static PassthroughWindow *g_win = nil;
     [self setupHookBanner];
 
     [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer * _Nonnull timer) {
-        // Xóa khung cũ
         for (UIView *v in g_espOverlay.subviews) { [v removeFromSuperview]; }
         if (g_espOverlay.layer.sublayers) {
             NSArray *sublayersCopy = [g_espOverlay.layer.sublayers copy];
@@ -955,9 +944,9 @@ static PassthroughWindow *g_win = nil;
 
         CGFloat screenH = g_espOverlay.bounds.size.height;
         CGFloat screenW = g_espOverlay.bounds.size.width;
-        if (screenW <= 1.0f || screenH <= 1.0f) return;
+        if (screenW <= 1.0 || screenH <= 1.0) return;
 
-        CGPoint screenCenter = CGPointMake(screenW * 0.5f, screenH * 0.5f);
+        CGPoint screenCenter = CGPointMake(screenW * 0.5, screenH * 0.5);
         CGFloat bestAimDist2D = g_circleRadius;
 
         for (int i = 0; i < g_playerCount; i++) {
@@ -976,13 +965,13 @@ static PassthroughWindow *g_win = nil;
             float dist = sqrtf(dx*dx + dy*dy + dz*dz);
             if (!isfinite(dist) || dist < 1.0f || dist > 250.0f) continue;
 
-            Vector3 footWorld = { pos.x, pos.y - 0.05f, pos.z };
-            Vector3 headWorld = { pos.x, pos.y + 1.55f, pos.z };
+            Vector3 footWorld = { pos.x, pos.y, pos.z };
+            Vector3 headWorld = { pos.x, pos.y + 1.65f, pos.z };
 
             Vector3 footScreen = WorldToScreen(cam, footWorld);
             Vector3 headScreen = WorldToScreen(cam, headWorld);
 
-            if (footScreen.z <= 0.05f || headScreen.z <= 0.05f) continue;
+            if (footScreen.z <= 0.1f || headScreen.z <= 0.1f) continue;
 
             CGFloat footX = footScreen.x;
             CGFloat headX = headScreen.x;
@@ -990,34 +979,19 @@ static PassthroughWindow *g_win = nil;
             CGFloat headY = screenH - headScreen.y;
 
             if (!isfinite(footX) || !isfinite(headX) || !isfinite(footY) || !isfinite(headY)) continue;
+            if (headY > footY) continue;
 
-            
-// Thành:
-CGFloat centerX = (fabs(headX - footX) < 120.0) ? ((footX + headX) * 0.5) : footX;
-            if (centerX < 0.0f || centerX > screenW) continue;
+            CGFloat rawH = footY - headY;
+            CGFloat boxH = (rawH >= 12.0 && rawH <= screenH * 0.85) ? rawH : MAX(16.0, MIN(200.0, 1800.0 / MAX(dist, 1.0f)));
+            CGFloat boxW = MAX(10.0, boxH * 0.48);
+            CGFloat centerX = (headX + footX) * 0.5;
+            CGFloat topY = (rawH >= 12.0 && rawH <= screenH * 0.85) ? headY : (footY - boxH);
 
-            if (headY > footY) {
-                CGFloat tmp = headY;
-                headY = footY;
-                footY = tmp;
-            }
+            if (centerX < 0.0 || centerX > screenW) continue;
+            if (topY < 0.0 || topY > screenH) continue;
 
-            CGFloat boxH = footY - headY;
-            if (boxH < 10.0f || boxH > screenH * 0.9f) {
-                boxH = MAX(16.0f, MIN(130.0f, 170.0f / MAX(dist, 1.0f)));
-                headY = footY - boxH;
-            }
-
-            if (footY < 0.0f || headY > screenH) continue;
-
-            CGFloat clampedHeadY = MAX(0.0f, MIN(screenH - 8.0f, headY));
-            CGFloat clampedFootY = MAX(clampedHeadY + 8.0f, MIN(screenH, footY));
-            CGFloat clampedH = clampedFootY - clampedHeadY;
-            CGFloat boxW = MAX(12.0f, clampedH * 0.52f);
-
-            // Chọn mục tiêu gần tâm vòng tròn nhất khi bật Aimbot
-            CGPoint aimPt = CGPointMake(centerX, clampedHeadY + clampedH * 0.25f);
-            CGFloat dCenter = hypotf(aimPt.x - screenCenter.x, aimPt.y - screenCenter.y);
+            CGPoint aimPt = CGPointMake(centerX, topY + boxH * 0.25);
+            CGFloat dCenter = hypot(aimPt.x - screenCenter.x, aimPt.y - screenCenter.y);
             if (g_Aimbot && dCenter <= bestAimDist2D) {
                 bestAimDist2D = dCenter;
                 g_hasAimTarget = YES;
@@ -1030,11 +1004,11 @@ CGFloat centerX = (fabs(headX - footX) < 120.0) ? ((footX + headX) * 0.5) : foot
                 BOOL isLocked = (g_Aimbot && g_hasAimTarget && g_aimTargetIdx == i);
                 UIColor *espColor = isLocked ? [UIColor greenColor] : [UIColor redColor];
 
-                UIView *box = [[UIView alloc] initWithFrame:CGRectMake(centerX - boxW * 0.5f, clampedHeadY, boxW, clampedH)];
+                UIView *box = [[UIView alloc] initWithFrame:CGRectMake(centerX - boxW * 0.5, topY, boxW, boxH)];
                 box.layer.borderColor = espColor.CGColor;
                 box.layer.borderWidth = isLocked ? 2.0 : 1.5;
 
-                UILabel *tag = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(64.0f, boxW + 24.0f), 14)];
+                UILabel *tag = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(64.0, boxW + 24.0), 14)];
                 tag.text = [NSString stringWithFormat:@"#%d %.0fm", i, dist];
                 tag.textColor = [UIColor yellowColor];
                 tag.font = [UIFont systemFontOfSize:9];
@@ -1044,8 +1018,8 @@ CGFloat centerX = (fabs(headX - footX) < 120.0) ? ((footX + headX) * 0.5) : foot
 
                 CAShapeLayer *line = [CAShapeLayer layer];
                 UIBezierPath *path = [UIBezierPath bezierPath];
-                [path moveToPoint:CGPointMake(screenW * 0.5f, 0.0f)];
-                [path addLineToPoint:CGPointMake(centerX, clampedHeadY)];
+                [path moveToPoint:CGPointMake(screenW * 0.5, 0.0)];
+                [path addLineToPoint:CGPointMake(centerX, topY)];
                 line.path = path.CGPath;
                 line.strokeColor = espColor.CGColor;
                 line.lineWidth = 1.0;
@@ -1053,7 +1027,6 @@ CGFloat centerX = (fabs(headX - footX) < 120.0) ? ((footX + headX) * 0.5) : foot
             }
         }
 
-        // Vẽ đường chỉ tới mục tiêu đang khóa của Aimbot
         if (g_Aimbot && g_hasAimTarget) {
             CAShapeLayer *aimLine = [CAShapeLayer layer];
             UIBezierPath *aPath = [UIBezierPath bezierPath];
