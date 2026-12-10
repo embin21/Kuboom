@@ -13,12 +13,13 @@
 // ==========================================
 uintptr_t g_base = 0;
 
-#define RVA_PLAYER_UPDATE    0x33FE94C // PlayerController.Update()
+#define RVA_PLAYER_UPDATE    0x3355D30 // Update()
 #define RVA_GET_TRANSFORM    0x4EEA7D0 // Component.get_transform()
 #define RVA_GET_POSITION     0x4EFB5FC // Transform.get_position()
 #define RVA_GET_MAIN_CAM     0x4EB69B4 // Camera.get_main()
 #define RVA_WORLD_TO_SCREEN  0x4EB606C // Camera.WorldToScreenPoint()
-#define RVA_VALIDATE_PVP     0x3360DEC // ValidatePVPDamage
+#define RVA_VALIDATE_PVP     0x3360DEC // ValidatePVPDamage()
+#define RVA_APPLY_DAMAGE     0x3351970 // ApplyDamage()
 
 // ==========================================
 // 2. LOGIC & BIẾN TOÀN CỤC
@@ -31,6 +32,7 @@ bool g_Bypass = false;
 
 static volatile int g_updateCalls = 0;
 static volatile int g_validateCalls = 0;
+static volatile int g_applyDamageCalls = 0;
 static BOOL g_hookInstalled = NO;
 static NSString *g_hookStatusText = @"Hook: Dang cho khoi tao...";
 static NSString *g_scannedClassesSummary = @"Scan: Chua quet";
@@ -246,7 +248,7 @@ static Vector3 WorldToScreen(void* cam, Vector3 pos) {
     return ((Vector3(*)(void*, Vector3))(g_base + RVA_WORLD_TO_SCREEN))(cam, pos);
 }
 
-// Hook Update
+// Hook Update (RVA 0x3355D30)
 static void (*orig_PlayerController_Update)(void* instance);
 static void hook_PlayerController_Update(void* instance) {
     g_updateCalls++;
@@ -264,7 +266,7 @@ static void hook_PlayerController_Update(void* instance) {
     }
 }
 
-// Hook Bypass
+// Hook Bypass ValidatePVPDamage (RVA 0x3360DEC)
 static bool (*orig_ValidatePVPDamage)(void* instance, void* a, void* b);
 static bool hook_ValidatePVPDamage(void* instance, void* a, void* b) {
     g_validateCalls++;
@@ -273,6 +275,15 @@ static bool hook_ValidatePVPDamage(void* instance, void* a, void* b) {
         return orig_ValidatePVPDamage(instance, a, b);
     }
     return false;
+}
+
+// Hook đếm ApplyDamage (RVA 0x3351970)
+static void (*orig_ApplyDamage)(void* instance, void* a, void* b, void* c);
+static void hook_ApplyDamage(void* instance, void* a, void* b, void* c) {
+    g_applyDamageCalls++;
+    if (orig_ApplyDamage) {
+        orig_ApplyDamage(instance, a, b, c);
+    }
 }
 
 static void InstallHooks(void) {
@@ -293,10 +304,12 @@ static void InstallHooks(void) {
 
     MSHookFunction((void*)(g_base + RVA_PLAYER_UPDATE), (void*)hook_PlayerController_Update, (void**)&orig_PlayerController_Update);
     MSHookFunction((void*)(g_base + RVA_VALIDATE_PVP), (void*)hook_ValidatePVPDamage, (void**)&orig_ValidatePVPDamage);
+    MSHookFunction((void*)(g_base + RVA_APPLY_DAMAGE), (void*)hook_ApplyDamage, (void**)&orig_ApplyDamage);
 
     g_hookInstalled = YES;
     g_hookStatusText = [NSString stringWithFormat:@"Hook: OK (Base 0x%lx)", g_base];
-    NSLog(@"[Kuboom] Da Hook PlayerUpdate va Bypass! Base: 0x%lx", g_base);
+    NSLog(@"[Kuboom] Da Hook Update(0x%x), ValidatePVP(0x%x), ApplyDamage(0x%x)! Base: 0x%lx",
+          RVA_PLAYER_UPDATE, RVA_VALIDATE_PVP, RVA_APPLY_DAMAGE, g_base);
 }
 
 // ==========================================
@@ -372,7 +385,7 @@ static PassthroughWindow *g_win = nil;
 - (void)setupHookBanner {
     if (!g_win || g_hookBannerLabel) return;
 
-    g_hookBannerLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 340, 26)];
+    g_hookBannerLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 365, 26)];
     g_hookBannerLabel.backgroundColor = [UIColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:0.75];
     g_hookBannerLabel.textColor = [UIColor greenColor];
     g_hookBannerLabel.font = [UIFont fontWithName:@"Menlo-Bold" size:11] ?: [UIFont boldSystemFontOfSize:11];
@@ -381,7 +394,8 @@ static PassthroughWindow *g_win = nil;
     g_hookBannerLabel.layer.borderColor = [UIColor greenColor].CGColor;
     g_hookBannerLabel.clipsToBounds = YES;
     g_hookBannerLabel.textAlignment = NSTextAlignmentLeft;
-    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d", g_hookStatusText, g_updateCalls, g_validateCalls];
+    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d Dmg:%d",
+        g_hookStatusText, g_updateCalls, g_validateCalls, g_applyDamageCalls];
     g_hookBannerLabel.userInteractionEnabled = NO;
 
     [g_win.rootViewController.view addSubview:g_hookBannerLabel];
@@ -390,15 +404,15 @@ static PassthroughWindow *g_win = nil;
 
 - (void)refreshHookBanner {
     if (!g_hookBannerLabel) return;
-    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d Plr:%d",
-        g_hookStatusText, g_updateCalls, g_validateCalls, g_playerCount];
+    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d Dmg:%d Plr:%d",
+        g_hookStatusText, g_updateCalls, g_validateCalls, g_applyDamageCalls, g_playerCount];
 }
 
 - (void)refreshDebugText {
     if (!g_debugLabel) return;
     g_debugLabel.text = [NSString stringWithFormat:
-        @"[Debug]\nBase: 0x%lx | Plr: %d | Upd: %d | Val: %d\nESP: %@ | Aim: %@ | R: %.0f | Byp: %@\n%@",
-        g_base, g_playerCount, g_updateCalls, g_validateCalls,
+        @"[Debug]\nBase: 0x%lx | Plr: %d\nUpd: %d | Val: %d | Dmg: %d\nESP: %@ | Aim: %@ | R: %.0f | Byp: %@\n%@",
+        g_base, g_playerCount, g_updateCalls, g_validateCalls, g_applyDamageCalls,
         g_ESP?@"ON":@"OFF", g_Aimbot?@"ON":@"OFF", g_circleRadius, g_Bypass?@"ON":@"OFF",
         g_scannedClassesSummary];
 }
