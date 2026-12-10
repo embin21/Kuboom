@@ -21,6 +21,11 @@ uintptr_t g_base = 0;
 #define RVA_VALIDATE_PVP     0x3360DEC // ValidatePVPDamage() fallback
 #define RVA_APPLY_DAMAGE     0x3351970 // ApplyDamage() fallback
 
+// RVA Aimbot / Vũ khí
+#define RVA_CAN_AIM          0x33BE758 // CanAim()
+#define RVA_CREATE_SHOT      0x3354264 // CreateShot()
+#define RVA_WEAPON_SHOT      0x33B2E94 // WeaponShot()
+
 // ==========================================
 // 2. LOGIC & BIẾN TOÀN CỤC
 // ==========================================
@@ -34,6 +39,8 @@ bool g_AutoUpdate = true;
 static volatile int g_updateCalls = 0;
 static volatile int g_validateCalls = 0;
 static volatile int g_applyDamageCalls = 0;
+static volatile int g_aimCalls = 0;
+static volatile int g_shotCalls = 0;
 static int g_autoRefreshCount = 0;
 static BOOL g_hookInstalled = NO;
 
@@ -480,6 +487,33 @@ static void hook_ApplyDamage(void* instance, void* a, void* b, void* c) {
     }
 }
 
+// Hook theo dõi CanAim() (0x33BE758)
+static bool (*orig_CanAim)(void* instance);
+static bool hook_CanAim(void* instance) {
+    g_aimCalls++;
+    if (orig_CanAim) {
+        return orig_CanAim(instance);
+    }
+    return false;
+}
+
+// Hook theo dõi CreateShot() (0x3354264) & WeaponShot() (0x33B2E94)
+static void (*orig_CreateShot)(void* instance, void* a, void* b);
+static void hook_CreateShot(void* instance, void* a, void* b) {
+    g_shotCalls++;
+    if (orig_CreateShot) {
+        orig_CreateShot(instance, a, b);
+    }
+}
+
+static void (*orig_WeaponShot)(void* instance, void* a, void* b);
+static void hook_WeaponShot(void* instance, void* a, void* b) {
+    g_shotCalls++;
+    if (orig_WeaponShot) {
+        orig_WeaponShot(instance, a, b);
+    }
+}
+
 static void InstallHooks(void) {
     if (g_hookInstalled) return;
 
@@ -515,10 +549,14 @@ static void InstallHooks(void) {
     MSHookFunction((void*)g_addrValidate, (void*)hook_ValidatePVPDamage, (void**)&orig_ValidatePVPDamage);
     MSHookFunction((void*)g_addrApplyDmg, (void*)hook_ApplyDamage, (void**)&orig_ApplyDamage);
 
+    MSHookFunction((void*)(g_base + RVA_CAN_AIM), (void*)hook_CanAim, (void**)&orig_CanAim);
+    MSHookFunction((void*)(g_base + RVA_CREATE_SHOT), (void*)hook_CreateShot, (void**)&orig_CreateShot);
+    MSHookFunction((void*)(g_base + RVA_WEAPON_SHOT), (void*)hook_WeaponShot, (void**)&orig_WeaponShot);
+
     g_hookInstalled = YES;
     g_hookStatusText = [NSString stringWithFormat:@"Hook: OK (Base 0x%lx)", g_base];
-    NSLog(@"[Kuboom] Hooked Upd:0x%lx Val:0x%lx Dmg:0x%lx | Base:0x%lx",
-          g_addrUpdate, g_addrValidate, g_addrApplyDmg, g_base);
+    NSLog(@"[Kuboom] Hooked Upd:0x%lx Val:0x%lx Dmg:0x%lx Aim:0x%x Shot:0x%x/0x%x | Base:0x%lx",
+          g_addrUpdate, g_addrValidate, g_addrApplyDmg, RVA_CAN_AIM, RVA_CREATE_SHOT, RVA_WEAPON_SHOT, g_base);
 }
 
 // ==========================================
@@ -594,7 +632,7 @@ static PassthroughWindow *g_win = nil;
 - (void)setupHookBanner {
     if (!g_win || g_hookBannerLabel) return;
 
-    g_hookBannerLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 365, 26)];
+    g_hookBannerLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 385, 26)];
     g_hookBannerLabel.backgroundColor = [UIColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:0.75];
     g_hookBannerLabel.textColor = [UIColor greenColor];
     g_hookBannerLabel.font = [UIFont fontWithName:@"Menlo-Bold" size:11] ?: [UIFont boldSystemFontOfSize:11];
@@ -603,8 +641,8 @@ static PassthroughWindow *g_win = nil;
     g_hookBannerLabel.layer.borderColor = [UIColor greenColor].CGColor;
     g_hookBannerLabel.clipsToBounds = YES;
     g_hookBannerLabel.textAlignment = NSTextAlignmentLeft;
-    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d Dmg:%d",
-        g_hookStatusText, g_updateCalls, g_validateCalls, g_applyDamageCalls];
+    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d Dmg:%d Aim:%d Shot:%d",
+        g_hookStatusText, g_updateCalls, g_validateCalls, g_applyDamageCalls, g_aimCalls, g_shotCalls];
     g_hookBannerLabel.userInteractionEnabled = NO;
 
     [g_win.rootViewController.view addSubview:g_hookBannerLabel];
@@ -613,15 +651,15 @@ static PassthroughWindow *g_win = nil;
 
 - (void)refreshHookBanner {
     if (!g_hookBannerLabel) return;
-    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d Dmg:%d Plr:%d",
-        g_hookStatusText, g_updateCalls, g_validateCalls, g_applyDamageCalls, g_playerCount];
+    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Plr:%d Aim:%d Shot:%d",
+        g_hookStatusText, g_playerCount, g_aimCalls, g_shotCalls];
 }
 
 - (void)refreshDebugText {
     if (!g_debugLabel) return;
     g_debugLabel.text = [NSString stringWithFormat:
-        @"[Debug]\nBase: 0x%lx | Plr: %d\nUpd: %d | Val: %d | Dmg: %d\n%@\nESP: %@ | Aim: %@ | R: %.0f | Byp: %@\n%@\n%@",
-        g_base, g_playerCount, g_updateCalls, g_validateCalls, g_applyDamageCalls,
+        @"[Debug]\nBase: 0x%lx | Plr: %d\nUpd:%d Val:%d Dmg:%d Aim:%d Shot:%d\n%@\nESP:%@ Aim:%@ R:%.0f Byp:%@\n%@\n%@",
+        g_base, g_playerCount, g_updateCalls, g_validateCalls, g_applyDamageCalls, g_aimCalls, g_shotCalls,
         g_addrModeText,
         g_ESP?@"ON":@"OFF", g_Aimbot?@"ON":@"OFF", g_circleRadius, g_Bypass?@"ON":@"OFF",
         g_autoStatusSummary, g_scannedClassesSummary];
@@ -898,33 +936,55 @@ static PassthroughWindow *g_win = nil;
 
             Vector3 pos = GetPosition(trans);
 
-            // Lọc bản thân (khoảng cách < 1.5m)
+            // Lọc bản thân hoặc điểm quá gần
             float dist = sqrtf(powf(pos.x - camPos.x, 2) + powf(pos.y - camPos.y, 2) + powf(pos.z - camPos.z, 2));
-            if (dist < 1.5f) continue;
+            if (dist < 2.2f || dist > 200.0f) continue;
 
-            pos.y += 1.5f; // Ngắm đầu
-            Vector3 screenPos = WorldToScreen(cam, pos);
+            Vector3 footWorld = { pos.x, pos.y - 0.1f, pos.z };
+            Vector3 headWorld = { pos.x, pos.y + 1.65f, pos.z };
 
-            if (screenPos.z > 0 && screenPos.x > 0 && screenPos.x < screenW) {
-                CGFloat x = screenPos.x;
-                CGFloat y = screenH - screenPos.y; // Lật trục Y
+            Vector3 footScreen = WorldToScreen(cam, footWorld);
+            Vector3 headScreen = WorldToScreen(cam, headWorld);
 
-                // 1. Vẽ Box
-                UIView *box = [[UIView alloc] initWithFrame:CGRectMake(x - 20, y - 40, 40, 80)];
-                box.layer.borderColor = [UIColor redColor].CGColor;
-                box.layer.borderWidth = 1.5;
-                [g_espOverlay addSubview:box];
+            if (footScreen.z <= 0.05f || headScreen.z <= 0.05f) continue;
 
-                // 2. Vẽ Line (Từ tâm dưới màn hình đến Box)
-                CAShapeLayer *line = [CAShapeLayer layer];
-                UIBezierPath *path = [UIBezierPath bezierPath];
-                [path moveToPoint:CGPointMake(screenW / 2, screenH)]; // Tâm dưới
-                [path addLineToPoint:CGPointMake(x, y + 40)]; // Đáy box
-                line.path = path.CGPath;
-                line.strokeColor = [UIColor redColor].CGColor;
-                line.lineWidth = 1.0;
-                [g_espOverlay.layer addSublayer:line];
+            CGFloat footX = footScreen.x;
+            CGFloat footY = screenH - footScreen.y;
+            CGFloat headY = screenH - headScreen.y;
+
+            CGFloat boxH = fabs(footY - headY);
+            if (boxH < 10.0f || boxH > screenH * 0.95f) {
+                boxH = MAX(18.0f, MIN(140.0f, 180.0f / MAX(dist, 1.0f)));
+                footY = screenH - footScreen.y;
+                headY = footY - boxH;
+            } else if (headY > footY) {
+                CGFloat tmp = headY;
+                headY = footY;
+                footY = tmp;
             }
+
+            CGFloat boxW = MAX(12.0f, boxH * 0.55f);
+            CGFloat centerX = footX;
+
+            if (centerX < -boxW || centerX > screenW + boxW || footY < 0 || headY > screenH) {
+                continue;
+            }
+
+            // 1. Vẽ Box bao quanh thân người chơi
+            UIView *box = [[UIView alloc] initWithFrame:CGRectMake(centerX - boxW * 0.5f, headY, boxW, boxH)];
+            box.layer.borderColor = [UIColor redColor].CGColor;
+            box.layer.borderWidth = 1.5;
+            [g_espOverlay addSubview:box];
+
+            // 2. Vẽ Line từ tâm phía trên màn hình xuống đỉnh Box
+            CAShapeLayer *line = [CAShapeLayer layer];
+            UIBezierPath *path = [UIBezierPath bezierPath];
+            [path moveToPoint:CGPointMake(screenW * 0.5f, 0.0f)];
+            [path addLineToPoint:CGPointMake(centerX, MAX(headY, 0.0f))];
+            line.path = path.CGPath;
+            line.strokeColor = [UIColor redColor].CGColor;
+            line.lineWidth = 1.0;
+            [g_espOverlay.layer addSublayer:line];
         }
     }];
 }
