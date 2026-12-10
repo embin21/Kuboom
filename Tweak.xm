@@ -28,19 +28,46 @@ bool g_ESP = false;
 bool g_Aimbot = false;
 bool g_Bypass = false;
 
+static volatile int g_updateCalls = 0;
+static volatile int g_validateCalls = 0;
+
+// Bán kính vòng tròn tâm (có thể tăng/giảm trong menu)
+static CGFloat g_circleRadius = 18.0;
+static const CGFloat kMinCircleRadius = 6.0;
+static const CGFloat kMaxCircleRadius = 140.0;
+static const CGFloat kCircleStep = 6.0;
+
 #define MAX_PLAYERS 32
 static void* g_playerControllers[MAX_PLAYERS];
 static int g_playerCount = 0;
 
 // Gọi hàm từ game
-static void* GetTransform(void* instance) { return ((void*(*)(void*))(g_base + RVA_GET_TRANSFORM))(instance); }
-static Vector3 GetPosition(void* transform) { return ((Vector3(*)(void*))(g_base + RVA_GET_POSITION))(transform); }
-static void* GetMainCamera() { return ((void*(*)())(g_base + RVA_GET_MAIN_CAM))(); }
-static Vector3 WorldToScreen(void* cam, Vector3 pos) { return ((Vector3(*)(void*, Vector3))(g_base + RVA_WORLD_TO_SCREEN))(cam, pos); }
+static void* GetTransform(void* instance) {
+    if (!g_base || !instance) return NULL;
+    return ((void*(*)(void*))(g_base + RVA_GET_TRANSFORM))(instance);
+}
+
+static Vector3 GetPosition(void* transform) {
+    Vector3 zero = {0, 0, 0};
+    if (!g_base || !transform) return zero;
+    return ((Vector3(*)(void*))(g_base + RVA_GET_POSITION))(transform);
+}
+
+static void* GetMainCamera(void) {
+    if (!g_base) return NULL;
+    return ((void*(*)(void))(g_base + RVA_GET_MAIN_CAM))();
+}
+
+static Vector3 WorldToScreen(void* cam, Vector3 pos) {
+    Vector3 zero = {0, 0, 0};
+    if (!g_base || !cam) return zero;
+    return ((Vector3(*)(void*, Vector3))(g_base + RVA_WORLD_TO_SCREEN))(cam, pos);
+}
 
 // Hook Update
 static void (*orig_PlayerController_Update)(void* instance);
 static void hook_PlayerController_Update(void* instance) {
+    g_updateCalls++;
     if (instance != NULL) {
         bool found = false;
         for (int i = 0; i < g_playerCount; i++) {
@@ -50,20 +77,30 @@ static void hook_PlayerController_Update(void* instance) {
             g_playerControllers[g_playerCount++] = instance;
         }
     }
-    orig_PlayerController_Update(instance);
+    if (orig_PlayerController_Update) {
+        orig_PlayerController_Update(instance);
+    }
 }
 
 // Hook Bypass
 static bool (*orig_ValidatePVPDamage)(void* instance, void* a, void* b);
 static bool hook_ValidatePVPDamage(void* instance, void* a, void* b) {
-    if (g_Bypass && instance != NULL) return true; 
-    return orig_ValidatePVPDamage(instance, a, b);
+    g_validateCalls++;
+    if (g_Bypass && instance != NULL) return true;
+    if (orig_ValidatePVPDamage) {
+        return orig_ValidatePVPDamage(instance, a, b);
+    }
+    return false;
 }
 
-static void InstallHooks() {
+static void InstallHooks(void) {
+    if (g_base != 0) return;
+
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
-        if (strstr(_dyld_get_image_name(i), "UnityFramework")) {
-            g_base = (uintptr_t)_dyld_get_image_header(i); break;
+        const char *name = _dyld_get_image_name(i);
+        if (name && strstr(name, "UnityFramework")) {
+            g_base = (uintptr_t)_dyld_get_image_header(i);
+            break;
         }
     }
     if (g_base == 0) {
@@ -73,8 +110,8 @@ static void InstallHooks() {
 
     MSHookFunction((void*)(g_base + RVA_PLAYER_UPDATE), (void*)hook_PlayerController_Update, (void**)&orig_PlayerController_Update);
     MSHookFunction((void*)(g_base + RVA_VALIDATE_PVP), (void*)hook_ValidatePVPDamage, (void**)&orig_ValidatePVPDamage);
-    
-    NSLog(@"[Kuboom] Da Hook PlayerUpdate va Bypass!");
+
+    NSLog(@"[Kuboom] Da Hook PlayerUpdate va Bypass! Base: 0x%lx", g_base);
 }
 
 // ==========================================
@@ -92,6 +129,8 @@ static UIButton *g_fab = nil;
 static UIView *g_menuPanel = nil;
 static UIView *g_espOverlay = nil;
 static UILabel *g_debugLabel = nil; // Label hiển thị trạng thái
+static UILabel *g_circleLabel = nil; // Label hiển thị bán kính Circle
+static CAShapeLayer *g_centerCircleLayer = nil; // Vòng tròn tâm xác nhận overlay
 
 @interface PassthroughWindow : UIWindow
 @end
@@ -110,6 +149,8 @@ static PassthroughWindow *g_win = nil;
 - (void)setupUI;
 - (void)setupESPOverlay;
 - (void)toggleMenu;
+- (void)decreaseCircle;
+- (void)increaseCircle;
 @end
 
 @implementation KuboomMenu
@@ -125,7 +166,10 @@ static PassthroughWindow *g_win = nil;
     if (g_win && g_fab && g_fab.superview) return;
     UIWindowScene *scene = nil;
     for (UIScene *sc in UIApplication.sharedApplication.connectedScenes) {
-        if ([sc isKindOfClass:[UIWindowScene class]] && sc.activationState == UISceneActivationStateForegroundActive) { scene = (UIWindowScene *)sc; break; }
+        if ([sc isKindOfClass:[UIWindowScene class]] && sc.activationState == UISceneActivationStateForegroundActive) {
+            scene = (UIWindowScene *)sc;
+            break;
+        }
     }
     if (!scene) return;
 
@@ -154,9 +198,26 @@ static PassthroughWindow *g_win = nil;
     [g_win.rootViewController.view bringSubviewToFront:g_fab];
 }
 
+- (void)refreshCircleLabel {
+    if (g_circleLabel) {
+        g_circleLabel.text = [NSString stringWithFormat:@"Circle Size (R: %.0f)", g_circleRadius];
+    }
+    [self updateCenterCircleInOverlay];
+}
+
+- (void)decreaseCircle {
+    g_circleRadius = MAX(kMinCircleRadius, g_circleRadius - kCircleStep);
+    [self refreshCircleLabel];
+}
+
+- (void)increaseCircle {
+    g_circleRadius = MIN(kMaxCircleRadius, g_circleRadius + kCircleStep);
+    [self refreshCircleLabel];
+}
+
 - (void)toggleMenu {
     if (!g_menuPanel) {
-        CGFloat w = 340, h = 360;
+        CGFloat w = 340, h = 415;
         g_menuPanel = [[UIView alloc] initWithFrame:CGRectMake((g_win.bounds.size.width - w)/2, (g_win.bounds.size.height - h)/2, w, h)];
         g_menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.1 alpha:0.95];
         g_menuPanel.layer.cornerRadius = 12;
@@ -180,7 +241,7 @@ static PassthroughWindow *g_win = nil;
         [g_menuPanel addSubview:closeBtn];
 
         CGFloat startY = 60;
-        
+
         // 1. ESP
         UILabel *lblESP = [[UILabel alloc] initWithFrame:CGRectMake(20, startY, 200, 30)];
         lblESP.text = @"ESP (Box + Line)"; lblESP.textColor = [UIColor whiteColor]; lblESP.font = [UIFont systemFontOfSize:14];
@@ -205,20 +266,49 @@ static PassthroughWindow *g_win = nil;
         swBypass.onTintColor = [UIColor greenColor]; [swBypass addTarget:self action:@selector(toggleBypass:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swBypass];
 
+        // 4. Tăng / Giảm Circle tâm
+        g_circleLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 122, 195, 30)];
+        g_circleLabel.text = [NSString stringWithFormat:@"Circle Size (R: %.0f)", g_circleRadius];
+        g_circleLabel.textColor = [UIColor whiteColor];
+        g_circleLabel.font = [UIFont systemFontOfSize:14];
+        [g_menuPanel addSubview:g_circleLabel];
+
+        UIButton *btnMinus = [UIButton buttonWithType:UIButtonTypeSystem];
+        btnMinus.frame = CGRectMake(w - 115, startY + 122, 42, 30);
+        btnMinus.backgroundColor = [UIColor colorWithRed:0.2 green:0.2 blue:0.24 alpha:1.0];
+        btnMinus.layer.cornerRadius = 6;
+        [btnMinus setTitle:@"-" forState:UIControlStateNormal];
+        [btnMinus setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+        btnMinus.titleLabel.font = [UIFont boldSystemFontOfSize:18];
+        [btnMinus addTarget:self action:@selector(decreaseCircle) forControlEvents:UIControlEventTouchUpInside];
+        [g_menuPanel addSubview:btnMinus];
+
+        UIButton *btnPlus = [UIButton buttonWithType:UIButtonTypeSystem];
+        btnPlus.frame = CGRectMake(w - 65, startY + 122, 42, 30);
+        btnPlus.backgroundColor = [UIColor colorWithRed:0.2 green:0.2 blue:0.24 alpha:1.0];
+        btnPlus.layer.cornerRadius = 6;
+        [btnPlus setTitle:@"+" forState:UIControlStateNormal];
+        [btnPlus setTitleColor:[UIColor greenColor] forState:UIControlStateNormal];
+        btnPlus.titleLabel.font = [UIFont boldSystemFontOfSize:18];
+        [btnPlus addTarget:self action:@selector(increaseCircle) forControlEvents:UIControlEventTouchUpInside];
+        [g_menuPanel addSubview:btnPlus];
+
         // --- TAB DEBUG (TRẠNG THÁI) ---
-        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 140, w - 40, 100)];
-        g_debugLabel.numberOfLines = 5;
+        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 162, w - 40, 120)];
+        g_debugLabel.numberOfLines = 6;
         g_debugLabel.textColor = [UIColor yellowColor];
         g_debugLabel.font = [UIFont fontWithName:@"Courier" size:12];
         g_debugLabel.text = @"[Debug]\nDang cho hook...";
         [g_menuPanel addSubview:g_debugLabel];
 
         [g_win.rootViewController.view addSubview:g_menuPanel];
-        
+
         // Cập nhật Debug mỗi 1 giây
         [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
-            g_debugLabel.text = [NSString stringWithFormat:@"[Debug]\nBase: 0x%lx\nPlayers: %d\nESP: %@ | Aim: %@\nBypass: %@", 
-                g_base, g_playerCount, g_ESP?@"ON":@"OFF", g_Aimbot?@"ON":@"OFF", g_Bypass?@"ON":@"OFF"];
+            g_debugLabel.text = [NSString stringWithFormat:
+                @"[Debug]\nBase: 0x%lx\nPlayers: %d | Upd: %d | Val: %d\nESP: %@ | Aim: %@ | R: %.0f\nBypass: %@",
+                g_base, g_playerCount, g_updateCalls, g_validateCalls,
+                g_ESP?@"ON":@"OFF", g_Aimbot?@"ON":@"OFF", g_circleRadius, g_Bypass?@"ON":@"OFF"];
         }];
     }
     g_menuPanel.hidden = !g_menuPanel.hidden;
@@ -229,19 +319,54 @@ static PassthroughWindow *g_win = nil;
 - (void)toggleAimbot:(UISwitch *)s { g_Aimbot = s.isOn; }
 - (void)toggleBypass:(UISwitch *)s { g_Bypass = s.isOn; }
 
+- (void)updateCenterCircleInOverlay {
+    if (!g_espOverlay || !g_win) return;
+    g_espOverlay.frame = g_win.bounds;
+
+    if (!g_centerCircleLayer) {
+        g_centerCircleLayer = [CAShapeLayer layer];
+        g_centerCircleLayer.strokeColor = [UIColor greenColor].CGColor;
+        g_centerCircleLayer.fillColor = [UIColor clearColor].CGColor;
+        g_centerCircleLayer.lineWidth = 1.5;
+    }
+
+    CGFloat screenW = g_espOverlay.bounds.size.width;
+    CGFloat screenH = g_espOverlay.bounds.size.height;
+    CGPoint center = CGPointMake(screenW * 0.5, screenH * 0.5);
+
+    UIBezierPath *circlePath = [UIBezierPath bezierPathWithArcCenter:center
+                                                            radius:g_circleRadius
+                                                        startAngle:0
+                                                          endAngle:M_PI * 2
+                                                         clockwise:YES];
+    g_centerCircleLayer.path = circlePath.CGPath;
+    if (g_centerCircleLayer.superlayer != g_espOverlay.layer) {
+        [g_espOverlay.layer addSublayer:g_centerCircleLayer];
+    }
+}
+
 // --- LỚP VẼ ESP ---
 - (void)setupESPOverlay {
     if (g_espOverlay) return;
     g_espOverlay = [[UIView alloc] initWithFrame:g_win.bounds];
     g_espOverlay.backgroundColor = [UIColor clearColor];
-    g_espOverlay.userInteractionEnabled = NO; 
-    [g_win.rootViewController.view insertSubview:g_espOverlay atIndex:0]; 
-    
+    g_espOverlay.userInteractionEnabled = NO;
+    [g_win.rootViewController.view insertSubview:g_espOverlay atIndex:0];
+    [self updateCenterCircleInOverlay];
+
     [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer * _Nonnull timer) {
         // Xóa khung cũ
         for (UIView *v in g_espOverlay.subviews) { [v removeFromSuperview]; }
-        if (g_espOverlay.layer.sublayers) { [g_espOverlay.layer.sublayers makeObjectsPerformSelector:@selector(removeFromSuperlayer)]; }
-        
+        if (g_espOverlay.layer.sublayers) {
+            NSArray *sublayersCopy = [g_espOverlay.layer.sublayers copy];
+            for (CALayer *layer in sublayersCopy) {
+                if (layer != g_centerCircleLayer) {
+                    [layer removeFromSuperlayer];
+                }
+            }
+        }
+        [self updateCenterCircleInOverlay];
+
         if (!g_ESP || g_base == 0) return;
 
         void* cam = GetMainCamera();
@@ -250,29 +375,29 @@ static PassthroughWindow *g_win = nil;
         if (!camTrans) return;
         Vector3 camPos = GetPosition(camTrans);
 
-        CGFloat screenH = g_win.bounds.size.height;
-        CGFloat screenW = g_win.bounds.size.width;
+        CGFloat screenH = g_espOverlay.bounds.size.height;
+        CGFloat screenW = g_espOverlay.bounds.size.width;
 
         for (int i = 0; i < g_playerCount; i++) {
             void* player = g_playerControllers[i];
             if (!player) continue;
-            
+
             void* trans = GetTransform(player);
             if (!trans) continue;
-            
+
             Vector3 pos = GetPosition(trans);
-            
+
             // Lọc bản thân (khoảng cách < 1.5m)
             float dist = sqrtf(powf(pos.x - camPos.x, 2) + powf(pos.y - camPos.y, 2) + powf(pos.z - camPos.z, 2));
-            if (dist < 1.5f) continue; 
+            if (dist < 1.5f) continue;
 
             pos.y += 1.5f; // Ngắm đầu
             Vector3 screenPos = WorldToScreen(cam, pos);
-            
+
             if (screenPos.z > 0 && screenPos.x > 0 && screenPos.x < screenW) {
                 CGFloat x = screenPos.x;
                 CGFloat y = screenH - screenPos.y; // Lật trục Y
-                
+
                 // 1. Vẽ Box
                 UIView *box = [[UIView alloc] initWithFrame:CGRectMake(x - 20, y - 40, 40, 80)];
                 box.layer.borderColor = [UIColor redColor].CGColor;
@@ -300,12 +425,12 @@ static PassthroughWindow *g_win = nil;
 %ctor {
     @autoreleasepool {
         NSLog(@"[KuboomMenu] Loaded!");
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            InstallHooks();
+        });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             [[KuboomMenu shared] setupUI];
             [[KuboomMenu shared] setupESPOverlay];
-        });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            InstallHooks();
         });
     }
 }
