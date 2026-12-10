@@ -393,60 +393,28 @@ static NSString* ScanActiveMatchClasses(void) {
 }
 
 // ==========================================
-// 2C. GỌI HÀM GAME (DYNAMIC + FALLBACK RVA)
+// 2C. GỌI HÀM GAME (RVA ỔN ĐỊNH + DYNAMIC)
 // ==========================================
-static uintptr_t AddrGetTransform(void) {
-    static uintptr_t dyn = 0;
-    BOOL ok = NO;
-    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Component", "get_transform", 0, &ok);
-    return dyn ?: (g_base + RVA_GET_TRANSFORM);
-}
-
-static uintptr_t AddrGetPosition(void) {
-    static uintptr_t dyn = 0;
-    BOOL ok = NO;
-    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Transform", "get_position", 0, &ok);
-    return dyn ?: (g_base + RVA_GET_POSITION);
-}
-
-static uintptr_t AddrGetMainCamera(void) {
-    static uintptr_t dyn = 0;
-    BOOL ok = NO;
-    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Camera", "get_main", 0, &ok);
-    return dyn ?: (g_base + RVA_GET_MAIN_CAM);
-}
-
-static uintptr_t AddrWorldToScreen(void) {
-    static uintptr_t dyn = 0;
-    BOOL ok = NO;
-    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Camera", "WorldToScreenPoint", 1, &ok);
-    return dyn ?: (g_base + RVA_WORLD_TO_SCREEN);
-}
-
 static void* GetTransform(void* instance) {
     if (!g_base || !instance) return NULL;
-    uintptr_t fn = AddrGetTransform();
-    return fn ? ((void*(*)(void*))fn)(instance) : NULL;
+    return ((void*(*)(void*))(g_base + RVA_GET_TRANSFORM))(instance);
 }
 
 static Vector3 GetPosition(void* transform) {
     Vector3 zero = {0, 0, 0};
     if (!g_base || !transform) return zero;
-    uintptr_t fn = AddrGetPosition();
-    return fn ? ((Vector3(*)(void*))fn)(transform) : zero;
+    return ((Vector3(*)(void*))(g_base + RVA_GET_POSITION))(transform);
 }
 
 static void* GetMainCamera(void) {
     if (!g_base) return NULL;
-    uintptr_t fn = AddrGetMainCamera();
-    return fn ? ((void*(*)(void))fn)() : NULL;
+    return ((void*(*)(void))(g_base + RVA_GET_MAIN_CAM))();
 }
 
 static Vector3 WorldToScreen(void* cam, Vector3 pos) {
     Vector3 zero = {0, 0, 0};
     if (!g_base || !cam) return zero;
-    uintptr_t fn = AddrWorldToScreen();
-    return fn ? ((Vector3(*)(void*, Vector3))fn)(cam, pos) : zero;
+    return ((Vector3(*)(void*, Vector3))(g_base + RVA_WORLD_TO_SCREEN))(cam, pos);
 }
 
 // Hook Update
@@ -936,9 +904,9 @@ static PassthroughWindow *g_win = nil;
 
             Vector3 pos = GetPosition(trans);
 
-            // Lọc bản thân hoặc điểm quá gần
+            // Lọc bản thân hoặc điểm quá xa
             float dist = sqrtf(powf(pos.x - camPos.x, 2) + powf(pos.y - camPos.y, 2) + powf(pos.z - camPos.z, 2));
-            if (dist < 2.2f || dist > 200.0f) continue;
+            if (dist < 0.8f || dist > 300.0f) continue;
 
             Vector3 footWorld = { pos.x, pos.y - 0.1f, pos.z };
             Vector3 headWorld = { pos.x, pos.y + 1.65f, pos.z };
@@ -946,16 +914,15 @@ static PassthroughWindow *g_win = nil;
             Vector3 footScreen = WorldToScreen(cam, footWorld);
             Vector3 headScreen = WorldToScreen(cam, headWorld);
 
-            if (footScreen.z <= 0.05f || headScreen.z <= 0.05f) continue;
+            if (footScreen.z <= 0.01f && headScreen.z <= 0.01f) continue;
 
-            CGFloat footX = footScreen.x;
-            CGFloat footY = screenH - footScreen.y;
-            CGFloat headY = screenH - headScreen.y;
+            CGFloat footX = (footScreen.z > 0.01f) ? footScreen.x : headScreen.x;
+            CGFloat footY = (footScreen.z > 0.01f) ? (screenH - footScreen.y) : (screenH - headScreen.y + 30.0f);
+            CGFloat headY = (headScreen.z > 0.01f) ? (screenH - headScreen.y) : (footY - 40.0f);
 
             CGFloat boxH = fabs(footY - headY);
-            if (boxH < 10.0f || boxH > screenH * 0.95f) {
+            if (boxH < 12.0f || boxH > screenH * 0.95f) {
                 boxH = MAX(18.0f, MIN(140.0f, 180.0f / MAX(dist, 1.0f)));
-                footY = screenH - footScreen.y;
                 headY = footY - boxH;
             } else if (headY > footY) {
                 CGFloat tmp = headY;
@@ -963,24 +930,34 @@ static PassthroughWindow *g_win = nil;
                 footY = tmp;
             }
 
-            CGFloat boxW = MAX(12.0f, boxH * 0.55f);
+            CGFloat boxW = MAX(14.0f, boxH * 0.55f);
             CGFloat centerX = footX;
 
-            if (centerX < -boxW || centerX > screenW + boxW || footY < 0 || headY > screenH) {
+            if (centerX < -boxW * 2.0f || centerX > screenW + boxW * 2.0f) {
                 continue;
             }
 
+            CGFloat clampedHeadY = MAX(0.0f, MIN(screenH - 12.0f, headY));
+            CGFloat clampedH = MAX(12.0f, MIN(screenH - clampedHeadY, boxH));
+
             // 1. Vẽ Box bao quanh thân người chơi
-            UIView *box = [[UIView alloc] initWithFrame:CGRectMake(centerX - boxW * 0.5f, headY, boxW, boxH)];
+            UIView *box = [[UIView alloc] initWithFrame:CGRectMake(centerX - boxW * 0.5f, clampedHeadY, boxW, clampedH)];
             box.layer.borderColor = [UIColor redColor].CGColor;
             box.layer.borderWidth = 1.5;
+
+            UILabel *tag = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(60.0f, boxW + 20.0f), 14)];
+            tag.text = [NSString stringWithFormat:@"#%d %.0fm", i, dist];
+            tag.textColor = [UIColor yellowColor];
+            tag.font = [UIFont systemFontOfSize:9];
+            [box addSubview:tag];
+
             [g_espOverlay addSubview:box];
 
             // 2. Vẽ Line từ tâm phía trên màn hình xuống đỉnh Box
             CAShapeLayer *line = [CAShapeLayer layer];
             UIBezierPath *path = [UIBezierPath bezierPath];
             [path moveToPoint:CGPointMake(screenW * 0.5f, 0.0f)];
-            [path addLineToPoint:CGPointMake(centerX, MAX(headY, 0.0f))];
+            [path addLineToPoint:CGPointMake(centerX, clampedHeadY)];
             line.path = path.CGPath;
             line.strokeColor = [UIColor redColor].CGColor;
             line.lineWidth = 1.0;
