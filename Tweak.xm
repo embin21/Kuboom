@@ -26,7 +26,7 @@ uintptr_t g_base = 0;
 #define RVA_CREATE_SHOT      0x3354264 // CreateShot()
 #define RVA_WEAPON_SHOT      0x33B2E94 // WeaponShot()
 
-// Hệ số bù lệch trục X nếu cần canh thêm (ví dụ -120.0 hoặc +120.0)
+// Hệ số bù lệch trục X nếu cần canh thêm
 static const CGFloat kEspOffsetX = 0.0;
 
 // ==========================================
@@ -56,7 +56,7 @@ static NSString *g_hookStatusText = @"Hook: Dang cho khoi tao...";
 static NSString *g_scannedClassesSummary = @"Scan: Chua quet";
 static NSString *g_autoStatusSummary = @"Auto: San sang";
 
-// Bán kính vòng tròn tâm (có thể tăng/giảm trong menu)
+// Bán kính vòng tròn tâm
 static CGFloat g_circleRadius = 48.0;
 static const CGFloat kMinCircleRadius = 12.0;
 static const CGFloat kMaxCircleRadius = 180.0;
@@ -180,7 +180,7 @@ static const MethodInfo* FindMethodInImage(const char *imageFilter, const char *
 static BOOL ContainsKeywordCaseInsensitive(const char *str) {
     if (!str) return NO;
     const char *keywords[] = {
-        "Player", "Character", "Bot", "Unit", "Actor",
+        "PlayerScript", "Pawn", "Player", "Character", "Bot", "Unit", "Actor",
         "Controller", "Health", "Damage", "Weapon", "Match", "Battle"
     };
     size_t count = sizeof(keywords) / sizeof(keywords[0]);
@@ -198,6 +198,62 @@ static const MethodInfo* GetFindObjectsOfTypeMethod(void) {
 
 static BOOL LooksLikeHeapPointer64(uintptr_t ptr) {
     return (ptr >= 0x100000000ULL && ptr <= 0x3000000000ULL && ((ptr & 0x7) == 0));
+}
+
+// ==========================================
+// 2B-1. KIỂM TRA MÁU / TRẠNG THÁI SỐNG (Pawn / PlayerScript)
+// ==========================================
+static int32_t GetEntityHealth(void* instance) {
+    if (!LooksLikeHeapPointer64((uintptr_t)instance)) return -1;
+
+    InitIl2CppScanAPI();
+    if (!g_il2cppApiReady || !p_domain_get || !p_domain_get_assemblies ||
+        !p_assembly_get_image || !p_image_get_name || !p_class_from_name ||
+        !p_class_get_method_from_name || !p_runtime_invoke || !p_object_unbox) {
+        return -1;
+    }
+
+    static const MethodInfo *mGetHP = NULL;
+    static BOOL searchedHP = NO;
+    if (!searchedHP) {
+        searchedHP = YES;
+        Il2CppDomain *domain = p_domain_get();
+        size_t asmCount = 0;
+        const Il2CppAssembly **assemblies = domain ? p_domain_get_assemblies(domain, &asmCount) : NULL;
+        for (size_t i = 0; assemblies && i < asmCount; i++) {
+            const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
+            const char *imgName = img ? p_image_get_name(img) : NULL;
+            if (!imgName || strstr(imgName, "Assembly-CSharp") == NULL) continue;
+
+            Il2CppClass *klass = p_class_from_name(img, "", "PlayerScript");
+            if (!klass) klass = p_class_from_name(img, "", "Pawn");
+            if (klass) {
+                mGetHP = p_class_get_method_from_name(klass, "GetHealth", 0);
+                if (mGetHP) break;
+            }
+        }
+    }
+
+    if (mGetHP) {
+        Il2CppObject *exc = NULL;
+        Il2CppObject *res = p_runtime_invoke(mGetHP, instance, NULL, &exc);
+        if (!exc && res) {
+            void *unboxed = p_object_unbox(res);
+            if (unboxed) {
+                return *(int32_t *)unboxed;
+            }
+        }
+    }
+    return -1;
+}
+
+static BOOL IsEntityAlive(void* instance, int32_t *outHP) {
+    int32_t hp = GetEntityHealth(instance);
+    if (outHP) *outHP = hp;
+    if (hp >= 0) {
+        return (hp > 0) ? YES : NO;
+    }
+    return YES;
 }
 
 static int PopulatePlayersFromIl2CppArray(Il2CppArray *arr, uint32_t len) {
@@ -274,8 +330,9 @@ static void AutoRefreshMatchEntities(void) {
     const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
     if (!assemblies) return;
 
+    // Ưu tiên PlayerScript và Pawn trước
     const char *priorityClasses[] = {
-        "ControllerMoveScript", "PlayerController", "BattleControllerScript", "DamageListener"
+        "PlayerScript", "Pawn", "ControllerMoveScript", "PlayerController", "BattleControllerScript"
     };
 
     int foundTotal = 0;
@@ -303,7 +360,10 @@ static void AutoRefreshMatchEntities(void) {
                 uint32_t len = p_array_length(arr);
                 if (len > 0) {
                     foundTotal = (int)len;
-                    if (strcmp(priorityClasses[p], "ControllerMoveScript") == 0 || strcmp(priorityClasses[p], "PlayerController") == 0) {
+                    if (strcmp(priorityClasses[p], "PlayerScript") == 0 ||
+                        strcmp(priorityClasses[p], "Pawn") == 0 ||
+                        strcmp(priorityClasses[p], "ControllerMoveScript") == 0 ||
+                        strcmp(priorityClasses[p], "PlayerController") == 0) {
                         populatedCount = PopulatePlayersFromIl2CppArray(arr, len);
                     }
                     activeTag = [NSString stringWithFormat:@"%s(%u->%d)", priorityClasses[p], len, populatedCount];
@@ -367,7 +427,8 @@ static NSString* ScanActiveMatchClasses(void) {
                     Il2CppArray *arr = (Il2CppArray *)p_runtime_invoke(findObjectsMethod, NULL, args, &exc);
                     if (!exc && arr) {
                         instanceCount = p_array_length(arr);
-                        if (instanceCount > 0 && strcmp(clsName, "ControllerMoveScript") == 0) {
+                        if (instanceCount > 0 &&
+                            (strcmp(clsName, "PlayerScript") == 0 || strcmp(clsName, "Pawn") == 0)) {
                             PopulatePlayersFromIl2CppArray(arr, instanceCount);
                         }
                     }
@@ -538,7 +599,9 @@ static void InstallHooks(void) {
     }
 
     BOOL dynU = NO, dynV = NO, dynD = NO;
-    g_addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "ControllerMoveScript", "PhyUpdate", 0, &dynU);
+    g_addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "PlayerScript", "Update", 0, &dynU);
+    if (!g_addrUpdate) g_addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "Pawn", "Update", 0, &dynU);
+    if (!g_addrUpdate) g_addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "ControllerMoveScript", "PhyUpdate", 0, &dynU);
     if (!g_addrUpdate) g_addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "PlayerController", "Update", 0, &dynU);
     if (!g_addrUpdate) g_addrUpdate = g_base + RVA_PLAYER_UPDATE;
 
@@ -943,6 +1006,9 @@ static PassthroughWindow *g_win = nil;
             void* player = g_playerControllers[i];
             if (!LooksLikeHeapPointer64((uintptr_t)player)) continue;
 
+            int32_t hp = -1;
+            if (!IsEntityAlive(player, &hp)) continue;
+
             void* trans = GetTransform(player);
             if (!trans) continue;
 
@@ -990,8 +1056,12 @@ static PassthroughWindow *g_win = nil;
                 box.layer.borderColor = espColor.CGColor;
                 box.layer.borderWidth = isLocked ? 2.0 : 1.5;
 
-                UILabel *tag = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(64.0, boxW + 24.0), 14)];
-                tag.text = [NSString stringWithFormat:@"#%d %.0fm", i, dist];
+                UILabel *tag = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(86.0, boxW + 46.0), 14)];
+                if (hp >= 0) {
+                    tag.text = [NSString stringWithFormat:@"#%d HP:%d %.0fm", i, hp, dist];
+                } else {
+                    tag.text = [NSString stringWithFormat:@"#%d %.0fm", i, dist];
+                }
                 tag.textColor = [UIColor yellowColor];
                 tag.font = [UIFont systemFontOfSize:9];
                 [box addSubview:tag];
