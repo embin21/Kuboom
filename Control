@@ -1,0 +1,9 @@
+Package: com.bin.kuboommenu
+Name: KuboomMenu
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Mod menu template for Kuboom Online.
+Maintainer: Bin
+Author: Bin
+Section: Tweaks
+Depends: mobilesubstrate
