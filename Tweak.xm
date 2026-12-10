@@ -991,7 +991,9 @@ static PassthroughWindow *g_win = nil;
 
             if (!isfinite(footX) || !isfinite(headX) || !isfinite(footY) || !isfinite(headY)) continue;
 
-            CGFloat centerX = (fabsf(headX - footX) < 120.0f) ? ((footX + headX) * 0.5f) : footX;
+            
+// Thành:
+CGFloat centerX = (fabs(headX - footX) < 120.0) ? ((footX + headX) * 0.5) : footX; < 120.0f) ? ((footX + headX) * 0.5f) : footX;
             if (centerX < 0.0f || centerX > screenW) continue;
 
             if (headY > footY) {
