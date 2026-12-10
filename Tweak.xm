@@ -36,6 +36,12 @@ static volatile int g_validateCalls = 0;
 static volatile int g_applyDamageCalls = 0;
 static int g_autoRefreshCount = 0;
 static BOOL g_hookInstalled = NO;
+
+static uintptr_t g_addrUpdate = 0;
+static uintptr_t g_addrValidate = 0;
+static uintptr_t g_addrApplyDmg = 0;
+static NSString *g_addrModeText = @"Addr: --";
+
 static NSString *g_hookStatusText = @"Hook: Dang cho khoi tao...";
 static NSString *g_scannedClassesSummary = @"Scan: Chua quet";
 static NSString *g_autoStatusSummary = @"Auto: San sang";
@@ -161,8 +167,48 @@ static const MethodInfo* GetFindObjectsOfTypeMethod(void) {
     return NULL;
 }
 
+static BOOL LooksLikeHeapPointer64(uintptr_t ptr) {
+    return (ptr >= 0x100000000ULL && ptr <= 0x3000000000ULL && ((ptr & 0x7) == 0));
+}
+
+// Trích con trỏ đối tượng từ mảng IL2CPP (thử offset 0x20 và 0x18 cho mảng 64-bit)
+static int PopulatePlayersFromIl2CppArray(Il2CppArray *arr, uint32_t len) {
+    if (!arr || len == 0) return 0;
+
+    const ptrdiff_t candidateOffsets[] = { 0x20, 0x18 };
+    int bestCount = 0;
+    void* bestList[MAX_PLAYERS];
+
+    for (size_t o = 0; o < sizeof(candidateOffsets) / sizeof(candidateOffsets[0]); o++) {
+        int currentCount = 0;
+        const uint8_t *baseData = ((const uint8_t *)arr) + candidateOffsets[o];
+        uint32_t cap = MIN(len, (uint32_t)MAX_PLAYERS);
+
+        for (uint32_t idx = 0; idx < cap; idx++) {
+            uintptr_t rawVal = 0;
+            memcpy(&rawVal, baseData + (idx * sizeof(uintptr_t)), sizeof(uintptr_t));
+            if (LooksLikeHeapPointer64(rawVal)) {
+                bestList[currentCount++] = (void *)rawVal;
+            }
+        }
+
+        if (currentCount > bestCount) {
+            bestCount = currentCount;
+            for (int k = 0; k < bestCount; k++) {
+                g_playerControllers[k] = bestList[k];
+            }
+        }
+    }
+
+    if (bestCount > 0) {
+        g_playerCount = bestCount;
+    }
+    return bestCount;
+}
+
 // Tự tìm địa chỉ method thông qua il2cpp_method_get_pointer nếu runtime có xuất hàm này
-static uintptr_t ResolveMethodPointerDynamic(const char *imageFilter, const char *namespaze, const char *className, const char *methodName, int argsCount) {
+static uintptr_t ResolveMethodPointerDynamic(const char *imageFilter, const char *namespaze, const char *className, const char *methodName, int argsCount, BOOL *outFromDyn) {
+    if (outFromDyn) *outFromDyn = NO;
     InitIl2CppScanAPI();
     if (!g_il2cppApiReady || !p_domain_get || !p_domain_get_assemblies || !p_assembly_get_image || !p_image_get_name || !p_class_from_name || !p_class_get_method_from_name) {
         return 0;
@@ -194,7 +240,10 @@ static uintptr_t ResolveMethodPointerDynamic(const char *imageFilter, const char
         const MethodInfo *method = p_class_get_method_from_name(klass, methodName, argsCount);
         if (method) {
             void *ptr = p_method_get_pointer(method);
-            if (ptr) return (uintptr_t)ptr;
+            if (ptr) {
+                if (outFromDyn) *outFromDyn = YES;
+                return (uintptr_t)ptr;
+            }
         }
     }
     return 0;
@@ -226,6 +275,7 @@ static void AutoRefreshMatchEntities(void) {
     };
 
     int foundTotal = 0;
+    int populatedCount = 0;
     NSString *activeTag = @"None";
 
     for (size_t i = 0; i < asmCount; i++) {
@@ -249,7 +299,10 @@ static void AutoRefreshMatchEntities(void) {
                 uint32_t len = p_array_length(arr);
                 if (len > 0) {
                     foundTotal = (int)len;
-                    activeTag = [NSString stringWithFormat:@"%s(%u)", priorityClasses[p], len];
+                    if (strcmp(priorityClasses[p], "ControllerMoveScript") == 0 || strcmp(priorityClasses[p], "PlayerController") == 0) {
+                        populatedCount = PopulatePlayersFromIl2CppArray(arr, len);
+                    }
+                    activeTag = [NSString stringWithFormat:@"%s(%u->%d)", priorityClasses[p], len, populatedCount];
                     break;
                 }
             }
@@ -310,6 +363,9 @@ static NSString* ScanActiveMatchClasses(void) {
                     Il2CppArray *arr = (Il2CppArray *)p_runtime_invoke(findObjectsMethod, NULL, args, &exc);
                     if (!exc && arr) {
                         instanceCount = p_array_length(arr);
+                        if (instanceCount > 0 && strcmp(clsName, "ControllerMoveScript") == 0) {
+                            PopulatePlayersFromIl2CppArray(arr, instanceCount);
+                        }
                     }
                 }
             }
@@ -334,25 +390,29 @@ static NSString* ScanActiveMatchClasses(void) {
 // ==========================================
 static uintptr_t AddrGetTransform(void) {
     static uintptr_t dyn = 0;
-    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Component", "get_transform", 0);
+    BOOL ok = NO;
+    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Component", "get_transform", 0, &ok);
     return dyn ?: (g_base + RVA_GET_TRANSFORM);
 }
 
 static uintptr_t AddrGetPosition(void) {
     static uintptr_t dyn = 0;
-    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Transform", "get_position", 0);
+    BOOL ok = NO;
+    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Transform", "get_position", 0, &ok);
     return dyn ?: (g_base + RVA_GET_POSITION);
 }
 
 static uintptr_t AddrGetMainCamera(void) {
     static uintptr_t dyn = 0;
-    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Camera", "get_main", 0);
+    BOOL ok = NO;
+    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Camera", "get_main", 0, &ok);
     return dyn ?: (g_base + RVA_GET_MAIN_CAM);
 }
 
 static uintptr_t AddrWorldToScreen(void) {
     static uintptr_t dyn = 0;
-    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Camera", "WorldToScreenPoint", 1);
+    BOOL ok = NO;
+    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Camera", "WorldToScreenPoint", 1, &ok);
     return dyn ?: (g_base + RVA_WORLD_TO_SCREEN);
 }
 
@@ -436,24 +496,29 @@ static void InstallHooks(void) {
         return;
     }
 
-    uintptr_t addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "ControllerMoveScript", "PhyUpdate", 0);
-    if (!addrUpdate) addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "PlayerController", "Update", 0);
-    if (!addrUpdate) addrUpdate = g_base + RVA_PLAYER_UPDATE;
+    BOOL dynU = NO, dynV = NO, dynD = NO;
+    g_addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "ControllerMoveScript", "PhyUpdate", 0, &dynU);
+    if (!g_addrUpdate) g_addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "PlayerController", "Update", 0, &dynU);
+    if (!g_addrUpdate) g_addrUpdate = g_base + RVA_PLAYER_UPDATE;
 
-    uintptr_t addrValidate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "DamageListener", "ValidatePVPDamage", 2);
-    if (!addrValidate) addrValidate = g_base + RVA_VALIDATE_PVP;
+    g_addrValidate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "DamageListener", "ValidatePVPDamage", 2, &dynV);
+    if (!g_addrValidate) g_addrValidate = g_base + RVA_VALIDATE_PVP;
 
-    uintptr_t addrApplyDmg = ResolveMethodPointerDynamic("Assembly-CSharp", "", "DamageListener", "ApplyDamage", 3);
-    if (!addrApplyDmg) addrApplyDmg = g_base + RVA_APPLY_DAMAGE;
+    g_addrApplyDmg = ResolveMethodPointerDynamic("Assembly-CSharp", "", "DamageListener", "ApplyDamage", 3, &dynD);
+    if (!g_addrApplyDmg) g_addrApplyDmg = g_base + RVA_APPLY_DAMAGE;
 
-    MSHookFunction((void*)addrUpdate, (void*)hook_PlayerController_Update, (void**)&orig_PlayerController_Update);
-    MSHookFunction((void*)addrValidate, (void*)hook_ValidatePVPDamage, (void**)&orig_ValidatePVPDamage);
-    MSHookFunction((void*)addrApplyDmg, (void*)hook_ApplyDamage, (void**)&orig_ApplyDamage);
+    g_addrModeText = [NSString stringWithFormat:@"U:0x%lx(%@) V:0x%lx(%@)",
+        (unsigned long)(g_addrUpdate - g_base), dynU ? @"dyn" : @"rva",
+        (unsigned long)(g_addrValidate - g_base), dynV ? @"dyn" : @"rva"];
+
+    MSHookFunction((void*)g_addrUpdate, (void*)hook_PlayerController_Update, (void**)&orig_PlayerController_Update);
+    MSHookFunction((void*)g_addrValidate, (void*)hook_ValidatePVPDamage, (void**)&orig_ValidatePVPDamage);
+    MSHookFunction((void*)g_addrApplyDmg, (void*)hook_ApplyDamage, (void**)&orig_ApplyDamage);
 
     g_hookInstalled = YES;
     g_hookStatusText = [NSString stringWithFormat:@"Hook: OK (Base 0x%lx)", g_base];
     NSLog(@"[Kuboom] Hooked Upd:0x%lx Val:0x%lx Dmg:0x%lx | Base:0x%lx",
-          addrUpdate, addrValidate, addrApplyDmg, g_base);
+          g_addrUpdate, g_addrValidate, g_addrApplyDmg, g_base);
 }
 
 // ==========================================
@@ -555,8 +620,9 @@ static PassthroughWindow *g_win = nil;
 - (void)refreshDebugText {
     if (!g_debugLabel) return;
     g_debugLabel.text = [NSString stringWithFormat:
-        @"[Debug]\nBase: 0x%lx | Plr: %d\nUpd: %d | Val: %d | Dmg: %d\nESP: %@ | Aim: %@ | R: %.0f | Byp: %@\n%@\n%@",
+        @"[Debug]\nBase: 0x%lx | Plr: %d\nUpd: %d | Val: %d | Dmg: %d\n%@\nESP: %@ | Aim: %@ | R: %.0f | Byp: %@\n%@\n%@",
         g_base, g_playerCount, g_updateCalls, g_validateCalls, g_applyDamageCalls,
+        g_addrModeText,
         g_ESP?@"ON":@"OFF", g_Aimbot?@"ON":@"OFF", g_circleRadius, g_Bypass?@"ON":@"OFF",
         g_autoStatusSummary, g_scannedClassesSummary];
 }
@@ -631,7 +697,7 @@ static PassthroughWindow *g_win = nil;
 
 - (void)toggleMenu {
     if (!g_menuPanel) {
-        CGFloat w = 340, h = 465;
+        CGFloat w = 340, h = 475;
         g_menuPanel = [[UIView alloc] initWithFrame:CGRectMake((g_win.bounds.size.width - w)/2, (g_win.bounds.size.height - h)/2, w, h)];
         g_menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.1 alpha:0.95];
         g_menuPanel.layer.cornerRadius = 12;
@@ -733,8 +799,8 @@ static PassthroughWindow *g_win = nil;
         [g_menuPanel addSubview:btnScan];
 
         // --- TAB DEBUG (TRẠNG THÁI) ---
-        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 214, w - 40, 180)];
-        g_debugLabel.numberOfLines = 10;
+        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 214, w - 40, 190)];
+        g_debugLabel.numberOfLines = 11;
         g_debugLabel.textColor = [UIColor yellowColor];
         g_debugLabel.font = [UIFont fontWithName:@"Courier" size:11];
         g_debugLabel.text = @"[Debug]\nDang cho hook...";
