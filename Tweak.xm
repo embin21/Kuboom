@@ -26,6 +26,9 @@ uintptr_t g_base = 0;
 #define RVA_CREATE_SHOT      0x3354264 // CreateShot()
 #define RVA_WEAPON_SHOT      0x33B2E94 // WeaponShot()
 
+// Hệ số bù lệch trục X nếu cần canh thêm (ví dụ -120.0 hoặc +120.0)
+static const CGFloat kEspOffsetX = 0.0;
+
 // ==========================================
 // 2. LOGIC & BIẾN TOÀN CỤC
 // ==========================================
@@ -387,7 +390,7 @@ static NSString* ScanActiveMatchClasses(void) {
 }
 
 // ==========================================
-// 2C. GỌI HÀM GAME AN TOÀN (INVOKE + RVA FALLBACK)
+// 2C. GỌI HÀM GAME AN TOÀN
 // ==========================================
 static void* GetTransform(void* instance) {
     if (!g_base || !LooksLikeHeapPointer64((uintptr_t)instance)) return NULL;
@@ -444,23 +447,10 @@ static Vector3 WorldToScreen(void* cam, Vector3 pos) {
     Vector3 zero = {0, 0, 0};
     if (!g_base || !LooksLikeHeapPointer64((uintptr_t)cam) || !IsValidVec3(pos)) return zero;
 
-    static const MethodInfo *mW2S = NULL;
-    if (!mW2S) mW2S = FindMethodInImage("UnityEngine.CoreModule", "UnityEngine", "Camera", "WorldToScreenPoint", 1);
-    if (mW2S && p_runtime_invoke && p_object_unbox) {
-        Vector3 input = pos;
-        void *params[1] = { &input };
-        Il2CppObject *exc = NULL;
-        Il2CppObject *res = p_runtime_invoke(mW2S, cam, params, &exc);
-        if (!exc && res) {
-            void *unboxed = p_object_unbox(res);
-            if (unboxed) {
-                Vector3 v = *(Vector3 *)unboxed;
-                if (IsValidVec3(v)) return v;
-            }
-        }
-    }
-    Vector3 fallback = ((Vector3(*)(void*, Vector3))(g_base + RVA_WORLD_TO_SCREEN))(cam, pos);
-    return IsValidVec3(fallback) ? fallback : zero;
+    Vector3 direct = ((Vector3(*)(void*, Vector3))(g_base + RVA_WORLD_TO_SCREEN))(cam, pos);
+    if (IsValidVec3(direct)) return direct;
+
+    return zero;
 }
 
 // Hook Update
@@ -501,7 +491,7 @@ static void hook_ApplyDamage(void* instance, void* a, void* b, void* c) {
     }
 }
 
-// Hook CanAim(): khi bật Aimbot và có mục tiêu hợp lệ trong vòng tròn thì cho phép ngắm
+// Hook CanAim()
 static bool (*orig_CanAim)(void* instance);
 static bool hook_CanAim(void* instance) {
     g_aimCalls++;
@@ -514,7 +504,7 @@ static bool hook_CanAim(void* instance) {
     return false;
 }
 
-// Hook CreateShot() & WeaponShot(): đếm phát bắn khi Aimbot bật
+// Hook CreateShot() & WeaponShot()
 static void (*orig_CreateShot)(void* instance, void* a, void* b);
 static void hook_CreateShot(void* instance, void* a, void* b) {
     g_shotCalls++;
@@ -969,26 +959,18 @@ static PassthroughWindow *g_win = nil;
             Vector3 headWorld = { pos.x, pos.y + 1.65f, pos.z };
 
             Vector3 footScreen = WorldToScreen(cam, footWorld);
-            Vector3 headScreen = WorldToScreen(cam, headWorld);
+            if (footScreen.z <= 0.01f) continue;
 
-            if (footScreen.z <= 0.1f || headScreen.z <= 0.1f) continue;
-
-            CGFloat footX = footScreen.x;
-            CGFloat headX = headScreen.x;
+            CGFloat footX = footScreen.x + kEspOffsetX;
             CGFloat footY = screenH - footScreen.y;
-            CGFloat headY = screenH - headScreen.y;
+            if (!isfinite(footX) || !isfinite(footY)) continue;
 
-            if (!isfinite(footX) || !isfinite(headX) || !isfinite(footY) || !isfinite(headY)) continue;
-            if (headY > footY) continue;
+            CGFloat boxH = MAX(18.0, MIN(220.0, 1800.0 / MAX(dist, 1.0f)));
+            CGFloat boxW = MAX(12.0, boxH * 0.48);
+            CGFloat centerX = footX;
+            CGFloat topY = footY - boxH;
 
-            CGFloat rawH = footY - headY;
-            CGFloat boxH = (rawH >= 12.0 && rawH <= screenH * 0.85) ? rawH : MAX(16.0, MIN(200.0, 1800.0 / MAX(dist, 1.0f)));
-            CGFloat boxW = MAX(10.0, boxH * 0.48);
-            CGFloat centerX = (headX + footX) * 0.5;
-            CGFloat topY = (rawH >= 12.0 && rawH <= screenH * 0.85) ? headY : (footY - boxH);
-
-            if (centerX < 0.0 || centerX > screenW) continue;
-            if (topY < 0.0 || topY > screenH) continue;
+            if (centerX < -boxW || centerX > screenW + boxW) continue;
 
             CGPoint aimPt = CGPointMake(centerX, topY + boxH * 0.25);
             CGFloat dCenter = hypot(aimPt.x - screenCenter.x, aimPt.y - screenCenter.y);
