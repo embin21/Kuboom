@@ -54,10 +54,16 @@ static NSString *g_scannedClassesSummary = @"Scan: Chua quet";
 static NSString *g_autoStatusSummary = @"Auto: San sang";
 
 // Bán kính vòng tròn tâm (có thể tăng/giảm trong menu)
-static CGFloat g_circleRadius = 18.0;
-static const CGFloat kMinCircleRadius = 6.0;
-static const CGFloat kMaxCircleRadius = 140.0;
+static CGFloat g_circleRadius = 48.0;
+static const CGFloat kMinCircleRadius = 12.0;
+static const CGFloat kMaxCircleRadius = 180.0;
 static const CGFloat kCircleStep = 6.0;
+
+// Mục tiêu đang được Aimbot chọn trong vòng tròn
+static BOOL g_hasAimTarget = NO;
+static CGPoint g_aimTargetScreen = {0, 0};
+static Vector3 g_aimTargetWorld = {0, 0, 0};
+static int g_aimTargetIdx = -1;
 
 #define MAX_PLAYERS 32
 static void* g_playerControllers[MAX_PLAYERS];
@@ -89,6 +95,7 @@ typedef Il2CppObject* (*fn_il2cpp_type_get_object)(const Il2CppType* type);
 typedef const MethodInfo* (*fn_il2cpp_class_get_method_from_name)(Il2CppClass* klass, const char* name, int argsCount);
 typedef Il2CppObject* (*fn_il2cpp_runtime_invoke)(const MethodInfo* method, void* obj, void** params, Il2CppObject** exc);
 typedef uint32_t (*fn_il2cpp_array_length)(Il2CppArray* array);
+typedef void* (*fn_il2cpp_object_unbox)(Il2CppObject* obj);
 
 static BOOL g_il2cppApiReady = NO;
 static fn_il2cpp_domain_get p_domain_get = NULL;
@@ -105,6 +112,7 @@ static fn_il2cpp_type_get_object p_type_get_object = NULL;
 static fn_il2cpp_class_get_method_from_name p_class_get_method_from_name = NULL;
 static fn_il2cpp_runtime_invoke p_runtime_invoke = NULL;
 static fn_il2cpp_array_length p_array_length = NULL;
+static fn_il2cpp_object_unbox p_object_unbox = NULL;
 
 static void InitIl2CppScanAPI(void) {
     if (g_il2cppApiReady) return;
@@ -123,6 +131,7 @@ static void InitIl2CppScanAPI(void) {
     p_class_get_method_from_name = (fn_il2cpp_class_get_method_from_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
     p_runtime_invoke = (fn_il2cpp_runtime_invoke)dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
     p_array_length = (fn_il2cpp_array_length)dlsym(RTLD_DEFAULT, "il2cpp_array_length");
+    p_object_unbox = (fn_il2cpp_object_unbox)dlsym(RTLD_DEFAULT, "il2cpp_object_unbox");
 
     if (p_domain_get && p_domain_get_assemblies && p_assembly_get_image &&
         p_image_get_name && p_image_get_class_count && p_image_get_class &&
@@ -130,6 +139,39 @@ static void InitIl2CppScanAPI(void) {
         p_class_get_method_from_name && p_runtime_invoke && p_array_length) {
         g_il2cppApiReady = YES;
     }
+}
+
+static BOOL IsValidVec3(Vector3 v) {
+    return isfinite(v.x) && isfinite(v.y) && isfinite(v.z) &&
+           fabsf(v.x) < 100000.0f && fabsf(v.y) < 100000.0f && fabsf(v.z) < 100000.0f;
+}
+
+static const MethodInfo* FindMethodInImage(const char *imageFilter, const char *namespaze, const char *className, const char *methodName, int argsCount) {
+    InitIl2CppScanAPI();
+    if (!g_il2cppApiReady || !p_domain_get || !p_domain_get_assemblies || !p_assembly_get_image || !p_image_get_name || !p_class_from_name || !p_class_get_method_from_name) {
+        return NULL;
+    }
+
+    Il2CppDomain *domain = p_domain_get();
+    if (!domain) return NULL;
+
+    size_t asmCount = 0;
+    const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
+    if (!assemblies) return NULL;
+
+    for (size_t i = 0; i < asmCount; i++) {
+        const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
+        if (!img) continue;
+        const char *imgName = p_image_get_name(img);
+        if (!imgName || strstr(imgName, imageFilter) == NULL) continue;
+
+        Il2CppClass *klass = p_class_from_name(img, namespaze ?: "", className);
+        if (!klass) continue;
+
+        const MethodInfo *method = p_class_get_method_from_name(klass, methodName, argsCount);
+        if (method) return method;
+    }
+    return NULL;
 }
 
 static BOOL ContainsKeywordCaseInsensitive(const char *str) {
@@ -148,37 +190,13 @@ static BOOL ContainsKeywordCaseInsensitive(const char *str) {
 }
 
 static const MethodInfo* GetFindObjectsOfTypeMethod(void) {
-    if (!g_il2cppApiReady || !p_domain_get || !p_domain_get_assemblies || !p_assembly_get_image || !p_image_get_name) {
-        return NULL;
-    }
-
-    Il2CppDomain *domain = p_domain_get();
-    if (!domain) return NULL;
-
-    size_t asmCount = 0;
-    const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
-    if (!assemblies) return NULL;
-
-    for (size_t i = 0; i < asmCount; i++) {
-        const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
-        if (!img) continue;
-        const char *imgName = p_image_get_name(img);
-        if (imgName && strstr(imgName, "UnityEngine.CoreModule") && p_class_from_name) {
-            Il2CppClass *objClass = p_class_from_name(img, "UnityEngine", "Object");
-            if (objClass) {
-                const MethodInfo *m = p_class_get_method_from_name(objClass, "FindObjectsOfType", 1);
-                if (m) return m;
-            }
-        }
-    }
-    return NULL;
+    return FindMethodInImage("UnityEngine.CoreModule", "UnityEngine", "Object", "FindObjectsOfType", 1);
 }
 
 static BOOL LooksLikeHeapPointer64(uintptr_t ptr) {
     return (ptr >= 0x100000000ULL && ptr <= 0x3000000000ULL && ((ptr & 0x7) == 0));
 }
 
-// Trích con trỏ đối tượng từ mảng IL2CPP (thử offset 0x20 và 0x18 cho mảng 64-bit)
 static int PopulatePlayersFromIl2CppArray(Il2CppArray *arr, uint32_t len) {
     if (!arr || len == 0) return 0;
 
@@ -213,14 +231,8 @@ static int PopulatePlayersFromIl2CppArray(Il2CppArray *arr, uint32_t len) {
     return bestCount;
 }
 
-// Tự tìm địa chỉ method thông qua il2cpp_method_get_pointer nếu runtime có xuất hàm này
 static uintptr_t ResolveMethodPointerDynamic(const char *imageFilter, const char *namespaze, const char *className, const char *methodName, int argsCount, BOOL *outFromDyn) {
     if (outFromDyn) *outFromDyn = NO;
-    InitIl2CppScanAPI();
-    if (!g_il2cppApiReady || !p_domain_get || !p_domain_get_assemblies || !p_assembly_get_image || !p_image_get_name || !p_class_from_name || !p_class_get_method_from_name) {
-        return 0;
-    }
-
     typedef void* (*fn_il2cpp_method_get_pointer)(const MethodInfo* method);
     static fn_il2cpp_method_get_pointer p_method_get_pointer = NULL;
     if (!p_method_get_pointer) {
@@ -228,35 +240,17 @@ static uintptr_t ResolveMethodPointerDynamic(const char *imageFilter, const char
     }
     if (!p_method_get_pointer) return 0;
 
-    Il2CppDomain *domain = p_domain_get();
-    if (!domain) return 0;
+    const MethodInfo *method = FindMethodInImage(imageFilter, namespaze, className, methodName, argsCount);
+    if (!method) return 0;
 
-    size_t asmCount = 0;
-    const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
-    if (!assemblies) return 0;
-
-    for (size_t i = 0; i < asmCount; i++) {
-        const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
-        if (!img) continue;
-        const char *imgName = p_image_get_name(img);
-        if (!imgName || strstr(imgName, imageFilter) == NULL) continue;
-
-        Il2CppClass *klass = p_class_from_name(img, namespaze ?: "", className);
-        if (!klass) continue;
-
-        const MethodInfo *method = p_class_get_method_from_name(klass, methodName, argsCount);
-        if (method) {
-            void *ptr = p_method_get_pointer(method);
-            if (ptr) {
-                if (outFromDyn) *outFromDyn = YES;
-                return (uintptr_t)ptr;
-            }
-        }
+    void *ptr = p_method_get_pointer(method);
+    if (ptr) {
+        if (outFromDyn) *outFromDyn = YES;
+        return (uintptr_t)ptr;
     }
     return 0;
 }
 
-// Tự làm mới danh sách thực thể theo class tìm được trong trận (khi AutoUpdate bật)
 static void AutoRefreshMatchEntities(void) {
     if (!g_AutoUpdate) {
         g_autoStatusSummary = @"Auto: OFF";
@@ -393,35 +387,87 @@ static NSString* ScanActiveMatchClasses(void) {
 }
 
 // ==========================================
-// 2C. GỌI HÀM GAME (RVA ỔN ĐỊNH + DYNAMIC)
+// 2C. GỌI HÀM GAME AN TOÀN (INVOKE + RVA FALLBACK)
 // ==========================================
 static void* GetTransform(void* instance) {
-    if (!g_base || !instance) return NULL;
+    if (!g_base || !LooksLikeHeapPointer64((uintptr_t)instance)) return NULL;
+
+    static const MethodInfo *mGetTrans = NULL;
+    if (!mGetTrans) mGetTrans = FindMethodInImage("UnityEngine.CoreModule", "UnityEngine", "Component", "get_transform", 0);
+    if (mGetTrans && p_runtime_invoke) {
+        Il2CppObject *exc = NULL;
+        Il2CppObject *res = p_runtime_invoke(mGetTrans, instance, NULL, &exc);
+        if (!exc && LooksLikeHeapPointer64((uintptr_t)res)) {
+            return (void*)res;
+        }
+    }
     return ((void*(*)(void*))(g_base + RVA_GET_TRANSFORM))(instance);
 }
 
 static Vector3 GetPosition(void* transform) {
     Vector3 zero = {0, 0, 0};
-    if (!g_base || !transform) return zero;
-    return ((Vector3(*)(void*))(g_base + RVA_GET_POSITION))(transform);
+    if (!g_base || !LooksLikeHeapPointer64((uintptr_t)transform)) return zero;
+
+    static const MethodInfo *mGetPos = NULL;
+    if (!mGetPos) mGetPos = FindMethodInImage("UnityEngine.CoreModule", "UnityEngine", "Transform", "get_position", 0);
+    if (mGetPos && p_runtime_invoke && p_object_unbox) {
+        Il2CppObject *exc = NULL;
+        Il2CppObject *res = p_runtime_invoke(mGetPos, transform, NULL, &exc);
+        if (!exc && res) {
+            void *unboxed = p_object_unbox(res);
+            if (unboxed) {
+                Vector3 v = *(Vector3 *)unboxed;
+                if (IsValidVec3(v)) return v;
+            }
+        }
+    }
+    Vector3 fallback = ((Vector3(*)(void*))(g_base + RVA_GET_POSITION))(transform);
+    return IsValidVec3(fallback) ? fallback : zero;
 }
 
 static void* GetMainCamera(void) {
     if (!g_base) return NULL;
+
+    static const MethodInfo *mGetCam = NULL;
+    if (!mGetCam) mGetCam = FindMethodInImage("UnityEngine.CoreModule", "UnityEngine", "Camera", "get_main", 0);
+    if (mGetCam && p_runtime_invoke) {
+        Il2CppObject *exc = NULL;
+        Il2CppObject *res = p_runtime_invoke(mGetCam, NULL, NULL, &exc);
+        if (!exc && LooksLikeHeapPointer64((uintptr_t)res)) {
+            return (void*)res;
+        }
+    }
     return ((void*(*)(void))(g_base + RVA_GET_MAIN_CAM))();
 }
 
 static Vector3 WorldToScreen(void* cam, Vector3 pos) {
     Vector3 zero = {0, 0, 0};
-    if (!g_base || !cam) return zero;
-    return ((Vector3(*)(void*, Vector3))(g_base + RVA_WORLD_TO_SCREEN))(cam, pos);
+    if (!g_base || !LooksLikeHeapPointer64((uintptr_t)cam) || !IsValidVec3(pos)) return zero;
+
+    static const MethodInfo *mW2S = NULL;
+    if (!mW2S) mW2S = FindMethodInImage("UnityEngine.CoreModule", "UnityEngine", "Camera", "WorldToScreenPoint", 1);
+    if (mW2S && p_runtime_invoke && p_object_unbox) {
+        Vector3 input = pos;
+        void *params[1] = { &input };
+        Il2CppObject *exc = NULL;
+        Il2CppObject *res = p_runtime_invoke(mW2S, cam, params, &exc);
+        if (!exc && res) {
+            void *unboxed = p_object_unbox(res);
+            if (unboxed) {
+                Vector3 v = *(Vector3 *)unboxed;
+                if (IsValidVec3(v)) return v;
+            }
+        }
+    }
+    Vector3 fallback = ((Vector3(*)(void*, Vector3))(g_base + RVA_WORLD_TO_SCREEN))(cam, pos);
+    return IsValidVec3(fallback) ? fallback : zero;
 }
 
 // Hook Update
 static void (*orig_PlayerController_Update)(void* instance);
 static void hook_PlayerController_Update(void* instance) {
     g_updateCalls++;
-    if (instance != NULL) {
+    if (LooksLikeHeapPointer64((uintptr_t)instance)) {
         bool found = false;
         for (int i = 0; i < g_playerCount; i++) {
             if (g_playerControllers[i] == instance) { found = true; break; }
@@ -455,17 +501,20 @@ static void hook_ApplyDamage(void* instance, void* a, void* b, void* c) {
     }
 }
 
-// Hook theo dõi CanAim() (0x33BE758)
+// Hook CanAim(): khi bật Aimbot và có mục tiêu hợp lệ trong vòng tròn thì cho phép ngắm
 static bool (*orig_CanAim)(void* instance);
 static bool hook_CanAim(void* instance) {
     g_aimCalls++;
+    if (g_Aimbot && g_hasAimTarget && LooksLikeHeapPointer64((uintptr_t)instance)) {
+        return true;
+    }
     if (orig_CanAim) {
         return orig_CanAim(instance);
     }
     return false;
 }
 
-// Hook theo dõi CreateShot() (0x3354264) & WeaponShot() (0x33B2E94)
+// Hook CreateShot() & WeaponShot(): đếm phát bắn khi Aimbot bật
 static void (*orig_CreateShot)(void* instance, void* a, void* b);
 static void hook_CreateShot(void* instance, void* a, void* b) {
     g_shotCalls++;
@@ -600,7 +649,7 @@ static PassthroughWindow *g_win = nil;
 - (void)setupHookBanner {
     if (!g_win || g_hookBannerLabel) return;
 
-    g_hookBannerLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 385, 26)];
+    g_hookBannerLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 395, 26)];
     g_hookBannerLabel.backgroundColor = [UIColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:0.75];
     g_hookBannerLabel.textColor = [UIColor greenColor];
     g_hookBannerLabel.font = [UIFont fontWithName:@"Menlo-Bold" size:11] ?: [UIFont boldSystemFontOfSize:11];
@@ -609,8 +658,8 @@ static PassthroughWindow *g_win = nil;
     g_hookBannerLabel.layer.borderColor = [UIColor greenColor].CGColor;
     g_hookBannerLabel.clipsToBounds = YES;
     g_hookBannerLabel.textAlignment = NSTextAlignmentLeft;
-    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d Dmg:%d Aim:%d Shot:%d",
-        g_hookStatusText, g_updateCalls, g_validateCalls, g_applyDamageCalls, g_aimCalls, g_shotCalls];
+    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Plr:%d Aim:%d Shot:%d",
+        g_hookStatusText, g_playerCount, g_aimCalls, g_shotCalls];
     g_hookBannerLabel.userInteractionEnabled = NO;
 
     [g_win.rootViewController.view addSubview:g_hookBannerLabel];
@@ -619,18 +668,22 @@ static PassthroughWindow *g_win = nil;
 
 - (void)refreshHookBanner {
     if (!g_hookBannerLabel) return;
-    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Plr:%d Aim:%d Shot:%d",
-        g_hookStatusText, g_playerCount, g_aimCalls, g_shotCalls];
+    NSString *lockInfo = (g_Aimbot && g_hasAimTarget) ? [NSString stringWithFormat:@" Lock:#%d", g_aimTargetIdx] : @"";
+    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Plr:%d Aim:%d Shot:%d%@",
+        g_hookStatusText, g_playerCount, g_aimCalls, g_shotCalls, lockInfo];
 }
 
 - (void)refreshDebugText {
     if (!g_debugLabel) return;
+    NSString *targetStr = (g_Aimbot && g_hasAimTarget)
+        ? [NSString stringWithFormat:@"Lock: #%d (%.0f,%.0f)", g_aimTargetIdx, g_aimTargetScreen.x, g_aimTargetScreen.y]
+        : @"Lock: None";
     g_debugLabel.text = [NSString stringWithFormat:
-        @"[Debug]\nBase: 0x%lx | Plr: %d\nUpd:%d Val:%d Dmg:%d Aim:%d Shot:%d\n%@\nESP:%@ Aim:%@ R:%.0f Byp:%@\n%@\n%@",
+        @"[Debug]\nBase: 0x%lx | Plr: %d\nUpd:%d Val:%d Dmg:%d Aim:%d Shot:%d\n%@\nESP:%@ Aim:%@ R:%.0f Byp:%@\n%@\n%@\n%@",
         g_base, g_playerCount, g_updateCalls, g_validateCalls, g_applyDamageCalls, g_aimCalls, g_shotCalls,
         g_addrModeText,
         g_ESP?@"ON":@"OFF", g_Aimbot?@"ON":@"OFF", g_circleRadius, g_Bypass?@"ON":@"OFF",
-        g_autoStatusSummary, g_scannedClassesSummary];
+        targetStr, g_autoStatusSummary, g_scannedClassesSummary];
 }
 
 - (void)setupUI {
@@ -703,7 +756,7 @@ static PassthroughWindow *g_win = nil;
 
 - (void)toggleMenu {
     if (!g_menuPanel) {
-        CGFloat w = 340, h = 475;
+        CGFloat w = 340, h = 490;
         g_menuPanel = [[UIView alloc] initWithFrame:CGRectMake((g_win.bounds.size.width - w)/2, (g_win.bounds.size.height - h)/2, w, h)];
         g_menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.1 alpha:0.95];
         g_menuPanel.layer.cornerRadius = 12;
@@ -805,8 +858,8 @@ static PassthroughWindow *g_win = nil;
         [g_menuPanel addSubview:btnScan];
 
         // --- TAB DEBUG (TRẠNG THÁI) ---
-        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 214, w - 40, 190)];
-        g_debugLabel.numberOfLines = 11;
+        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 214, w - 40, 205)];
+        g_debugLabel.numberOfLines = 12;
         g_debugLabel.textColor = [UIColor yellowColor];
         g_debugLabel.font = [UIFont fontWithName:@"Courier" size:11];
         g_debugLabel.text = @"[Debug]\nDang cho hook...";
@@ -826,7 +879,10 @@ static PassthroughWindow *g_win = nil;
 }
 
 - (void)toggleESP:(UISwitch *)s { g_ESP = s.isOn; }
-- (void)toggleAimbot:(UISwitch *)s { g_Aimbot = s.isOn; }
+- (void)toggleAimbot:(UISwitch *)s {
+    g_Aimbot = s.isOn;
+    if (!g_Aimbot) g_hasAimTarget = NO;
+}
 - (void)toggleBypass:(UISwitch *)s { g_Bypass = s.isOn; }
 - (void)toggleAutoUpdate:(UISwitch *)s {
     g_AutoUpdate = s.isOn;
@@ -840,10 +896,11 @@ static PassthroughWindow *g_win = nil;
 
     if (!g_centerCircleLayer) {
         g_centerCircleLayer = [CAShapeLayer layer];
-        g_centerCircleLayer.strokeColor = [UIColor greenColor].CGColor;
         g_centerCircleLayer.fillColor = [UIColor clearColor].CGColor;
         g_centerCircleLayer.lineWidth = 1.5;
     }
+
+    g_centerCircleLayer.strokeColor = (g_Aimbot && g_hasAimTarget) ? [UIColor redColor].CGColor : [UIColor greenColor].CGColor;
 
     CGFloat screenW = g_espOverlay.bounds.size.width;
     CGFloat screenH = g_espOverlay.bounds.size.height;
@@ -860,7 +917,7 @@ static PassthroughWindow *g_win = nil;
     }
 }
 
-// --- LỚP VẼ ESP ---
+// --- LỚP VẼ ESP & AIMBOT TARGET ---
 - (void)setupESPOverlay {
     if (g_espOverlay) return;
     g_espOverlay = [[UIView alloc] initWithFrame:g_win.bounds];
@@ -884,84 +941,126 @@ static PassthroughWindow *g_win = nil;
         [self updateCenterCircleInOverlay];
         [self refreshHookBanner];
 
-        if (!g_ESP || g_base == 0) return;
+        g_hasAimTarget = NO;
+        g_aimTargetIdx = -1;
+
+        if ((!g_ESP && !g_Aimbot) || g_base == 0) return;
 
         void* cam = GetMainCamera();
         if (!cam) return;
         void* camTrans = GetTransform(cam);
         if (!camTrans) return;
         Vector3 camPos = GetPosition(camTrans);
+        if (!IsValidVec3(camPos)) return;
 
         CGFloat screenH = g_espOverlay.bounds.size.height;
         CGFloat screenW = g_espOverlay.bounds.size.width;
+        if (screenW <= 1.0f || screenH <= 1.0f) return;
+
+        CGPoint screenCenter = CGPointMake(screenW * 0.5f, screenH * 0.5f);
+        CGFloat bestAimDist2D = g_circleRadius;
 
         for (int i = 0; i < g_playerCount; i++) {
             void* player = g_playerControllers[i];
-            if (!player) continue;
+            if (!LooksLikeHeapPointer64((uintptr_t)player)) continue;
 
             void* trans = GetTransform(player);
             if (!trans) continue;
 
             Vector3 pos = GetPosition(trans);
+            if (!IsValidVec3(pos)) continue;
 
-            // Lọc bản thân hoặc điểm quá xa
-            float dist = sqrtf(powf(pos.x - camPos.x, 2) + powf(pos.y - camPos.y, 2) + powf(pos.z - camPos.z, 2));
-            if (dist < 0.8f || dist > 300.0f) continue;
+            float dx = pos.x - camPos.x;
+            float dy = pos.y - camPos.y;
+            float dz = pos.z - camPos.z;
+            float dist = sqrtf(dx*dx + dy*dy + dz*dz);
+            if (!isfinite(dist) || dist < 1.0f || dist > 250.0f) continue;
 
-            Vector3 footWorld = { pos.x, pos.y - 0.1f, pos.z };
-            Vector3 headWorld = { pos.x, pos.y + 1.65f, pos.z };
+            Vector3 footWorld = { pos.x, pos.y - 0.05f, pos.z };
+            Vector3 headWorld = { pos.x, pos.y + 1.55f, pos.z };
 
             Vector3 footScreen = WorldToScreen(cam, footWorld);
             Vector3 headScreen = WorldToScreen(cam, headWorld);
 
-            if (footScreen.z <= 0.01f && headScreen.z <= 0.01f) continue;
+            if (footScreen.z <= 0.05f || headScreen.z <= 0.05f) continue;
 
-            CGFloat footX = (footScreen.z > 0.01f) ? footScreen.x : headScreen.x;
-            CGFloat footY = (footScreen.z > 0.01f) ? (screenH - footScreen.y) : (screenH - headScreen.y + 30.0f);
-            CGFloat headY = (headScreen.z > 0.01f) ? (screenH - headScreen.y) : (footY - 40.0f);
+            CGFloat footX = footScreen.x;
+            CGFloat headX = headScreen.x;
+            CGFloat footY = screenH - footScreen.y;
+            CGFloat headY = screenH - headScreen.y;
 
-            CGFloat boxH = fabs(footY - headY);
-            if (boxH < 12.0f || boxH > screenH * 0.95f) {
-                boxH = MAX(18.0f, MIN(140.0f, 180.0f / MAX(dist, 1.0f)));
-                headY = footY - boxH;
-            } else if (headY > footY) {
+            if (!isfinite(footX) || !isfinite(headX) || !isfinite(footY) || !isfinite(headY)) continue;
+
+            CGFloat centerX = (fabsf(headX - footX) < 120.0f) ? ((footX + headX) * 0.5f) : footX;
+            if (centerX < 0.0f || centerX > screenW) continue;
+
+            if (headY > footY) {
                 CGFloat tmp = headY;
                 headY = footY;
                 footY = tmp;
             }
 
-            CGFloat boxW = MAX(14.0f, boxH * 0.55f);
-            CGFloat centerX = footX;
-
-            if (centerX < -boxW * 2.0f || centerX > screenW + boxW * 2.0f) {
-                continue;
+            CGFloat boxH = footY - headY;
+            if (boxH < 10.0f || boxH > screenH * 0.9f) {
+                boxH = MAX(16.0f, MIN(130.0f, 170.0f / MAX(dist, 1.0f)));
+                headY = footY - boxH;
             }
 
-            CGFloat clampedHeadY = MAX(0.0f, MIN(screenH - 12.0f, headY));
-            CGFloat clampedH = MAX(12.0f, MIN(screenH - clampedHeadY, boxH));
+            if (footY < 0.0f || headY > screenH) continue;
 
-            // 1. Vẽ Box bao quanh thân người chơi
-            UIView *box = [[UIView alloc] initWithFrame:CGRectMake(centerX - boxW * 0.5f, clampedHeadY, boxW, clampedH)];
-            box.layer.borderColor = [UIColor redColor].CGColor;
-            box.layer.borderWidth = 1.5;
+            CGFloat clampedHeadY = MAX(0.0f, MIN(screenH - 8.0f, headY));
+            CGFloat clampedFootY = MAX(clampedHeadY + 8.0f, MIN(screenH, footY));
+            CGFloat clampedH = clampedFootY - clampedHeadY;
+            CGFloat boxW = MAX(12.0f, clampedH * 0.52f);
 
-            UILabel *tag = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(60.0f, boxW + 20.0f), 14)];
-            tag.text = [NSString stringWithFormat:@"#%d %.0fm", i, dist];
-            tag.textColor = [UIColor yellowColor];
-            tag.font = [UIFont systemFontOfSize:9];
-            [box addSubview:tag];
+            // Chọn mục tiêu gần tâm vòng tròn nhất khi bật Aimbot
+            CGPoint aimPt = CGPointMake(centerX, clampedHeadY + clampedH * 0.25f);
+            CGFloat dCenter = hypotf(aimPt.x - screenCenter.x, aimPt.y - screenCenter.y);
+            if (g_Aimbot && dCenter <= bestAimDist2D) {
+                bestAimDist2D = dCenter;
+                g_hasAimTarget = YES;
+                g_aimTargetScreen = aimPt;
+                g_aimTargetWorld = headWorld;
+                g_aimTargetIdx = i;
+            }
 
-            [g_espOverlay addSubview:box];
+            if (g_ESP) {
+                BOOL isLocked = (g_Aimbot && g_hasAimTarget && g_aimTargetIdx == i);
+                UIColor *espColor = isLocked ? [UIColor greenColor] : [UIColor redColor];
 
-            // 2. Vẽ Line từ tâm phía trên màn hình xuống đỉnh Box
-            CAShapeLayer *line = [CAShapeLayer layer];
-            UIBezierPath *path = [UIBezierPath bezierPath];
-            [path moveToPoint:CGPointMake(screenW * 0.5f, 0.0f)];
-            [path addLineToPoint:CGPointMake(centerX, clampedHeadY)];
-            line.path = path.CGPath;
-            line.strokeColor = [UIColor redColor].CGColor;
-            line.lineWidth = 1.0;
-            [g_espOverlay.layer addSublayer:line];
+                UIView *box = [[UIView alloc] initWithFrame:CGRectMake(centerX - boxW * 0.5f, clampedHeadY, boxW, clampedH)];
+                box.layer.borderColor = espColor.CGColor;
+                box.layer.borderWidth = isLocked ? 2.0 : 1.5;
+
+                UILabel *tag = [[UILabel alloc] initWithFrame:CGRectMake(0, -14, MAX(64.0f, boxW + 24.0f), 14)];
+                tag.text = [NSString stringWithFormat:@"#%d %.0fm", i, dist];
+                tag.textColor = [UIColor yellowColor];
+                tag.font = [UIFont systemFontOfSize:9];
+                [box addSubview:tag];
+
+                [g_espOverlay addSubview:box];
+
+                CAShapeLayer *line = [CAShapeLayer layer];
+                UIBezierPath *path = [UIBezierPath bezierPath];
+                [path moveToPoint:CGPointMake(screenW * 0.5f, 0.0f)];
+                [path addLineToPoint:CGPointMake(centerX, clampedHeadY)];
+                line.path = path.CGPath;
+                line.strokeColor = espColor.CGColor;
+                line.lineWidth = 1.0;
+                [g_espOverlay.layer addSublayer:line];
+            }
+        }
+
+        // Vẽ đường chỉ tới mục tiêu đang khóa của Aimbot
+        if (g_Aimbot && g_hasAimTarget) {
+            CAShapeLayer *aimLine = [CAShapeLayer layer];
+            UIBezierPath *aPath = [UIBezierPath bezierPath];
+            [aPath moveToPoint:screenCenter];
+            [aPath addLineToPoint:g_aimTargetScreen];
+            aimLine.path = aPath.CGPath;
+            aimLine.strokeColor = [UIColor greenColor].CGColor;
+            aimLine.lineWidth = 1.5;
+            [g_espOverlay.layer addSublayer:aimLine];
         }
     }];
 }
