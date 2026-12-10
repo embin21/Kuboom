@@ -9,17 +9,17 @@
 #import <QuartzCore/QuartzCore.h>
 
 // ==========================================
-// 1. CẤU HÌNH RVA
+// 1. CẤU HÌNH RVA DỰ PHÒNG (FALLBACK)
 // ==========================================
 uintptr_t g_base = 0;
 
-#define RVA_PLAYER_UPDATE    0x3355D30 // Update()
-#define RVA_GET_TRANSFORM    0x4EEA7D0 // Component.get_transform()
-#define RVA_GET_POSITION     0x4EFB5FC // Transform.get_position()
-#define RVA_GET_MAIN_CAM     0x4EB69B4 // Camera.get_main()
-#define RVA_WORLD_TO_SCREEN  0x4EB606C // Camera.WorldToScreenPoint()
-#define RVA_VALIDATE_PVP     0x3360DEC // ValidatePVPDamage()
-#define RVA_APPLY_DAMAGE     0x3351970 // ApplyDamage()
+#define RVA_PLAYER_UPDATE    0x3355D30 // Update() fallback
+#define RVA_GET_TRANSFORM    0x4EEA7D0 // Component.get_transform() fallback
+#define RVA_GET_POSITION     0x4EFB5FC // Transform.get_position() fallback
+#define RVA_GET_MAIN_CAM     0x4EB69B4 // Camera.get_main() fallback
+#define RVA_WORLD_TO_SCREEN  0x4EB606C // Camera.WorldToScreenPoint() fallback
+#define RVA_VALIDATE_PVP     0x3360DEC // ValidatePVPDamage() fallback
+#define RVA_APPLY_DAMAGE     0x3351970 // ApplyDamage() fallback
 
 // ==========================================
 // 2. LOGIC & BIẾN TOÀN CỤC
@@ -29,13 +29,16 @@ typedef struct { float x, y, z; } Vector3;
 bool g_ESP = false;
 bool g_Aimbot = false;
 bool g_Bypass = false;
+bool g_AutoUpdate = true;
 
 static volatile int g_updateCalls = 0;
 static volatile int g_validateCalls = 0;
 static volatile int g_applyDamageCalls = 0;
+static int g_autoRefreshCount = 0;
 static BOOL g_hookInstalled = NO;
 static NSString *g_hookStatusText = @"Hook: Dang cho khoi tao...";
 static NSString *g_scannedClassesSummary = @"Scan: Chua quet";
+static NSString *g_autoStatusSummary = @"Auto: San sang";
 
 // Bán kính vòng tròn tâm (có thể tăng/giảm trong menu)
 static CGFloat g_circleRadius = 18.0;
@@ -48,7 +51,7 @@ static void* g_playerControllers[MAX_PLAYERS];
 static int g_playerCount = 0;
 
 // ==========================================
-// 2B. IL2CPP RUNTIME SCANNER (TÌM CLASS TRONG TRẬN)
+// 2B. IL2CPP RUNTIME RESOLVER & SCANNER
 // ==========================================
 typedef void Il2CppDomain;
 typedef void Il2CppAssembly;
@@ -65,6 +68,7 @@ typedef const Il2CppImage* (*fn_il2cpp_assembly_get_image)(const Il2CppAssembly*
 typedef const char* (*fn_il2cpp_image_get_name)(const Il2CppImage* image);
 typedef size_t (*fn_il2cpp_image_get_class_count)(const Il2CppImage* image);
 typedef Il2CppClass* (*fn_il2cpp_image_get_class)(const Il2CppImage* image, size_t index);
+typedef Il2CppClass* (*fn_il2cpp_class_from_name)(const Il2CppImage* image, const char* namespaze, const char* name);
 typedef const char* (*fn_il2cpp_class_get_name)(Il2CppClass* klass);
 typedef const char* (*fn_il2cpp_class_get_namespace)(Il2CppClass* klass);
 typedef const Il2CppType* (*fn_il2cpp_class_get_type)(Il2CppClass* klass);
@@ -80,6 +84,7 @@ static fn_il2cpp_assembly_get_image p_assembly_get_image = NULL;
 static fn_il2cpp_image_get_name p_image_get_name = NULL;
 static fn_il2cpp_image_get_class_count p_image_get_class_count = NULL;
 static fn_il2cpp_image_get_class p_image_get_class = NULL;
+static fn_il2cpp_class_from_name p_class_from_name = NULL;
 static fn_il2cpp_class_get_name p_class_get_name = NULL;
 static fn_il2cpp_class_get_namespace p_class_get_namespace = NULL;
 static fn_il2cpp_class_get_type p_class_get_type = NULL;
@@ -97,6 +102,7 @@ static void InitIl2CppScanAPI(void) {
     p_image_get_name = (fn_il2cpp_image_get_name)dlsym(RTLD_DEFAULT, "il2cpp_image_get_name");
     p_image_get_class_count = (fn_il2cpp_image_get_class_count)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class_count");
     p_image_get_class = (fn_il2cpp_image_get_class)dlsym(RTLD_DEFAULT, "il2cpp_image_get_class");
+    p_class_from_name = (fn_il2cpp_class_from_name)dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
     p_class_get_name = (fn_il2cpp_class_get_name)dlsym(RTLD_DEFAULT, "il2cpp_class_get_name");
     p_class_get_namespace = (fn_il2cpp_class_get_namespace)dlsym(RTLD_DEFAULT, "il2cpp_class_get_namespace");
     p_class_get_type = (fn_il2cpp_class_get_type)dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
@@ -144,10 +150,8 @@ static const MethodInfo* GetFindObjectsOfTypeMethod(void) {
         const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
         if (!img) continue;
         const char *imgName = p_image_get_name(img);
-        if (imgName && strstr(imgName, "UnityEngine.CoreModule")) {
-            Il2CppClass *objClass = dlsym(RTLD_DEFAULT, "il2cpp_class_from_name")
-                ? ((Il2CppClass*(*)(const Il2CppImage*, const char*, const char*))dlsym(RTLD_DEFAULT, "il2cpp_class_from_name"))(img, "UnityEngine", "Object")
-                : NULL;
+        if (imgName && strstr(imgName, "UnityEngine.CoreModule") && p_class_from_name) {
+            Il2CppClass *objClass = p_class_from_name(img, "UnityEngine", "Object");
             if (objClass) {
                 const MethodInfo *m = p_class_get_method_from_name(objClass, "FindObjectsOfType", 1);
                 if (m) return m;
@@ -155,6 +159,106 @@ static const MethodInfo* GetFindObjectsOfTypeMethod(void) {
         }
     }
     return NULL;
+}
+
+// Tự tìm địa chỉ method thông qua il2cpp_method_get_pointer nếu runtime có xuất hàm này
+static uintptr_t ResolveMethodPointerDynamic(const char *imageFilter, const char *namespaze, const char *className, const char *methodName, int argsCount) {
+    InitIl2CppScanAPI();
+    if (!g_il2cppApiReady || !p_domain_get || !p_domain_get_assemblies || !p_assembly_get_image || !p_image_get_name || !p_class_from_name || !p_class_get_method_from_name) {
+        return 0;
+    }
+
+    typedef void* (*fn_il2cpp_method_get_pointer)(const MethodInfo* method);
+    static fn_il2cpp_method_get_pointer p_method_get_pointer = NULL;
+    if (!p_method_get_pointer) {
+        p_method_get_pointer = (fn_il2cpp_method_get_pointer)dlsym(RTLD_DEFAULT, "il2cpp_method_get_pointer");
+    }
+    if (!p_method_get_pointer) return 0;
+
+    Il2CppDomain *domain = p_domain_get();
+    if (!domain) return 0;
+
+    size_t asmCount = 0;
+    const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
+    if (!assemblies) return 0;
+
+    for (size_t i = 0; i < asmCount; i++) {
+        const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
+        if (!img) continue;
+        const char *imgName = p_image_get_name(img);
+        if (!imgName || strstr(imgName, imageFilter) == NULL) continue;
+
+        Il2CppClass *klass = p_class_from_name(img, namespaze ?: "", className);
+        if (!klass) continue;
+
+        const MethodInfo *method = p_class_get_method_from_name(klass, methodName, argsCount);
+        if (method) {
+            void *ptr = p_method_get_pointer(method);
+            if (ptr) return (uintptr_t)ptr;
+        }
+    }
+    return 0;
+}
+
+// Tự làm mới danh sách thực thể theo class tìm được trong trận (khi AutoUpdate bật)
+static void AutoRefreshMatchEntities(void) {
+    if (!g_AutoUpdate) {
+        g_autoStatusSummary = @"Auto: OFF";
+        return;
+    }
+
+    InitIl2CppScanAPI();
+    const MethodInfo *findObjectsMethod = GetFindObjectsOfTypeMethod();
+    if (!g_il2cppApiReady || !findObjectsMethod || !p_domain_get || !p_domain_get_assemblies || !p_assembly_get_image || !p_image_get_name) {
+        g_autoStatusSummary = @"Auto: Cho IL2CPP";
+        return;
+    }
+
+    Il2CppDomain *domain = p_domain_get();
+    if (!domain) return;
+
+    size_t asmCount = 0;
+    const Il2CppAssembly **assemblies = p_domain_get_assemblies(domain, &asmCount);
+    if (!assemblies) return;
+
+    const char *priorityClasses[] = {
+        "ControllerMoveScript", "PlayerController", "BattleControllerScript", "DamageListener"
+    };
+
+    int foundTotal = 0;
+    NSString *activeTag = @"None";
+
+    for (size_t i = 0; i < asmCount; i++) {
+        const Il2CppImage *img = p_assembly_get_image(assemblies[i]);
+        if (!img) continue;
+        const char *imgName = p_image_get_name(img);
+        if (!imgName || strstr(imgName, "Assembly-CSharp") == NULL) continue;
+
+        for (size_t p = 0; p < sizeof(priorityClasses) / sizeof(priorityClasses[0]); p++) {
+            Il2CppClass *klass = p_class_from_name ? p_class_from_name(img, "", priorityClasses[p]) : NULL;
+            if (!klass) continue;
+
+            const Il2CppType *clsType = p_class_get_type(klass);
+            Il2CppObject *typeObj = clsType ? p_type_get_object(clsType) : NULL;
+            if (!typeObj) continue;
+
+            void *args[1] = { typeObj };
+            Il2CppObject *exc = NULL;
+            Il2CppArray *arr = (Il2CppArray *)p_runtime_invoke(findObjectsMethod, NULL, args, &exc);
+            if (!exc && arr) {
+                uint32_t len = p_array_length(arr);
+                if (len > 0) {
+                    foundTotal = (int)len;
+                    activeTag = [NSString stringWithFormat:@"%s(%u)", priorityClasses[p], len];
+                    break;
+                }
+            }
+        }
+        if (foundTotal > 0) break;
+    }
+
+    g_autoRefreshCount++;
+    g_autoStatusSummary = [NSString stringWithFormat:@"Auto(#%d): %@", g_autoRefreshCount, activeTag];
 }
 
 static NSString* ScanActiveMatchClasses(void) {
@@ -225,30 +329,60 @@ static NSString* ScanActiveMatchClasses(void) {
     return [NSString stringWithFormat:@"Scan: %@", [hits componentsJoinedByString:@", "]];
 }
 
-// Gọi hàm từ game
+// ==========================================
+// 2C. GỌI HÀM GAME (DYNAMIC + FALLBACK RVA)
+// ==========================================
+static uintptr_t AddrGetTransform(void) {
+    static uintptr_t dyn = 0;
+    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Component", "get_transform", 0);
+    return dyn ?: (g_base + RVA_GET_TRANSFORM);
+}
+
+static uintptr_t AddrGetPosition(void) {
+    static uintptr_t dyn = 0;
+    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Transform", "get_position", 0);
+    return dyn ?: (g_base + RVA_GET_POSITION);
+}
+
+static uintptr_t AddrGetMainCamera(void) {
+    static uintptr_t dyn = 0;
+    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Camera", "get_main", 0);
+    return dyn ?: (g_base + RVA_GET_MAIN_CAM);
+}
+
+static uintptr_t AddrWorldToScreen(void) {
+    static uintptr_t dyn = 0;
+    if (!dyn) dyn = ResolveMethodPointerDynamic("UnityEngine.CoreModule", "UnityEngine", "Camera", "WorldToScreenPoint", 1);
+    return dyn ?: (g_base + RVA_WORLD_TO_SCREEN);
+}
+
 static void* GetTransform(void* instance) {
     if (!g_base || !instance) return NULL;
-    return ((void*(*)(void*))(g_base + RVA_GET_TRANSFORM))(instance);
+    uintptr_t fn = AddrGetTransform();
+    return fn ? ((void*(*)(void*))fn)(instance) : NULL;
 }
 
 static Vector3 GetPosition(void* transform) {
     Vector3 zero = {0, 0, 0};
     if (!g_base || !transform) return zero;
-    return ((Vector3(*)(void*))(g_base + RVA_GET_POSITION))(transform);
+    uintptr_t fn = AddrGetPosition();
+    return fn ? ((Vector3(*)(void*))fn)(transform) : zero;
 }
 
 static void* GetMainCamera(void) {
     if (!g_base) return NULL;
-    return ((void*(*)(void))(g_base + RVA_GET_MAIN_CAM))();
+    uintptr_t fn = AddrGetMainCamera();
+    return fn ? ((void*(*)(void))fn)() : NULL;
 }
 
 static Vector3 WorldToScreen(void* cam, Vector3 pos) {
     Vector3 zero = {0, 0, 0};
     if (!g_base || !cam) return zero;
-    return ((Vector3(*)(void*, Vector3))(g_base + RVA_WORLD_TO_SCREEN))(cam, pos);
+    uintptr_t fn = AddrWorldToScreen();
+    return fn ? ((Vector3(*)(void*, Vector3))fn)(cam, pos) : zero;
 }
 
-// Hook Update (RVA 0x3355D30)
+// Hook Update
 static void (*orig_PlayerController_Update)(void* instance);
 static void hook_PlayerController_Update(void* instance) {
     g_updateCalls++;
@@ -266,7 +400,7 @@ static void hook_PlayerController_Update(void* instance) {
     }
 }
 
-// Hook Bypass ValidatePVPDamage (RVA 0x3360DEC)
+// Hook Bypass ValidatePVPDamage
 static bool (*orig_ValidatePVPDamage)(void* instance, void* a, void* b);
 static bool hook_ValidatePVPDamage(void* instance, void* a, void* b) {
     g_validateCalls++;
@@ -277,7 +411,7 @@ static bool hook_ValidatePVPDamage(void* instance, void* a, void* b) {
     return false;
 }
 
-// Hook đếm ApplyDamage (RVA 0x3351970)
+// Hook đếm ApplyDamage
 static void (*orig_ApplyDamage)(void* instance, void* a, void* b, void* c);
 static void hook_ApplyDamage(void* instance, void* a, void* b, void* c) {
     g_applyDamageCalls++;
@@ -302,14 +436,24 @@ static void InstallHooks(void) {
         return;
     }
 
-    MSHookFunction((void*)(g_base + RVA_PLAYER_UPDATE), (void*)hook_PlayerController_Update, (void**)&orig_PlayerController_Update);
-    MSHookFunction((void*)(g_base + RVA_VALIDATE_PVP), (void*)hook_ValidatePVPDamage, (void**)&orig_ValidatePVPDamage);
-    MSHookFunction((void*)(g_base + RVA_APPLY_DAMAGE), (void*)hook_ApplyDamage, (void**)&orig_ApplyDamage);
+    uintptr_t addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "ControllerMoveScript", "PhyUpdate", 0);
+    if (!addrUpdate) addrUpdate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "PlayerController", "Update", 0);
+    if (!addrUpdate) addrUpdate = g_base + RVA_PLAYER_UPDATE;
+
+    uintptr_t addrValidate = ResolveMethodPointerDynamic("Assembly-CSharp", "", "DamageListener", "ValidatePVPDamage", 2);
+    if (!addrValidate) addrValidate = g_base + RVA_VALIDATE_PVP;
+
+    uintptr_t addrApplyDmg = ResolveMethodPointerDynamic("Assembly-CSharp", "", "DamageListener", "ApplyDamage", 3);
+    if (!addrApplyDmg) addrApplyDmg = g_base + RVA_APPLY_DAMAGE;
+
+    MSHookFunction((void*)addrUpdate, (void*)hook_PlayerController_Update, (void**)&orig_PlayerController_Update);
+    MSHookFunction((void*)addrValidate, (void*)hook_ValidatePVPDamage, (void**)&orig_ValidatePVPDamage);
+    MSHookFunction((void*)addrApplyDmg, (void*)hook_ApplyDamage, (void**)&orig_ApplyDamage);
 
     g_hookInstalled = YES;
     g_hookStatusText = [NSString stringWithFormat:@"Hook: OK (Base 0x%lx)", g_base];
-    NSLog(@"[Kuboom] Da Hook Update(0x%x), ValidatePVP(0x%x), ApplyDamage(0x%x)! Base: 0x%lx",
-          RVA_PLAYER_UPDATE, RVA_VALIDATE_PVP, RVA_APPLY_DAMAGE, g_base);
+    NSLog(@"[Kuboom] Hooked Upd:0x%lx Val:0x%lx Dmg:0x%lx | Base:0x%lx",
+          addrUpdate, addrValidate, addrApplyDmg, g_base);
 }
 
 // ==========================================
@@ -411,10 +555,10 @@ static PassthroughWindow *g_win = nil;
 - (void)refreshDebugText {
     if (!g_debugLabel) return;
     g_debugLabel.text = [NSString stringWithFormat:
-        @"[Debug]\nBase: 0x%lx | Plr: %d\nUpd: %d | Val: %d | Dmg: %d\nESP: %@ | Aim: %@ | R: %.0f | Byp: %@\n%@",
+        @"[Debug]\nBase: 0x%lx | Plr: %d\nUpd: %d | Val: %d | Dmg: %d\nESP: %@ | Aim: %@ | R: %.0f | Byp: %@\n%@\n%@",
         g_base, g_playerCount, g_updateCalls, g_validateCalls, g_applyDamageCalls,
         g_ESP?@"ON":@"OFF", g_Aimbot?@"ON":@"OFF", g_circleRadius, g_Bypass?@"ON":@"OFF",
-        g_scannedClassesSummary];
+        g_autoStatusSummary, g_scannedClassesSummary];
 }
 
 - (void)setupUI {
@@ -487,7 +631,7 @@ static PassthroughWindow *g_win = nil;
 
 - (void)toggleMenu {
     if (!g_menuPanel) {
-        CGFloat w = 340, h = 445;
+        CGFloat w = 340, h = 465;
         g_menuPanel = [[UIView alloc] initWithFrame:CGRectMake((g_win.bounds.size.width - w)/2, (g_win.bounds.size.height - h)/2, w, h)];
         g_menuPanel.backgroundColor = [UIColor colorWithRed:0.08 green:0.08 blue:0.1 alpha:0.95];
         g_menuPanel.layer.cornerRadius = 12;
@@ -513,41 +657,50 @@ static PassthroughWindow *g_win = nil;
         [closeBtn addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
         [g_menuPanel addSubview:closeBtn];
 
-        CGFloat startY = 56;
+        CGFloat startY = 54;
 
         // 1. ESP
-        UILabel *lblESP = [[UILabel alloc] initWithFrame:CGRectMake(20, startY, 200, 30)];
+        UILabel *lblESP = [[UILabel alloc] initWithFrame:CGRectMake(20, startY, 200, 28)];
         lblESP.text = @"ESP (Box + Line)"; lblESP.textColor = [UIColor whiteColor]; lblESP.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:lblESP];
-        UISwitch *swESP = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY, 51, 31)];
+        UISwitch *swESP = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY - 1, 51, 31)];
         swESP.onTintColor = [UIColor greenColor]; [swESP addTarget:self action:@selector(toggleESP:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swESP];
 
         // 2. Aimbot
-        UILabel *lblAim = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 38, 200, 30)];
+        UILabel *lblAim = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 35, 200, 28)];
         lblAim.text = @"Silent Aimbot"; lblAim.textColor = [UIColor whiteColor]; lblAim.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:lblAim];
-        UISwitch *swAim = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY + 38, 51, 31)];
+        UISwitch *swAim = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY + 34, 51, 31)];
         swAim.onTintColor = [UIColor greenColor]; [swAim addTarget:self action:@selector(toggleAimbot:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swAim];
 
         // 3. Bypass
-        UILabel *lblBypass = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 76, 200, 30)];
+        UILabel *lblBypass = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 70, 200, 28)];
         lblBypass.text = @"Bypass Server Check"; lblBypass.textColor = [UIColor whiteColor]; lblBypass.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:lblBypass];
-        UISwitch *swBypass = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY + 76, 51, 31)];
+        UISwitch *swBypass = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY + 69, 51, 31)];
         swBypass.onTintColor = [UIColor greenColor]; [swBypass addTarget:self action:@selector(toggleBypass:) forControlEvents:UIControlEventValueChanged];
         [g_menuPanel addSubview:swBypass];
 
-        // 4. Tăng / Giảm Circle tâm
-        g_circleLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 116, 195, 30)];
+        // 4. Auto Update theo trận
+        UILabel *lblAuto = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 105, 200, 28)];
+        lblAuto.text = @"Auto Update Match"; lblAuto.textColor = [UIColor whiteColor]; lblAuto.font = [UIFont systemFontOfSize:14];
+        [g_menuPanel addSubview:lblAuto];
+        UISwitch *swAuto = [[UISwitch alloc] initWithFrame:CGRectMake(w - 70, startY + 104, 51, 31)];
+        swAuto.on = g_AutoUpdate;
+        swAuto.onTintColor = [UIColor greenColor]; [swAuto addTarget:self action:@selector(toggleAutoUpdate:) forControlEvents:UIControlEventValueChanged];
+        [g_menuPanel addSubview:swAuto];
+
+        // 5. Tăng / Giảm Circle tâm
+        g_circleLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 142, 195, 28)];
         g_circleLabel.text = [NSString stringWithFormat:@"Circle Size (R: %.0f)", g_circleRadius];
         g_circleLabel.textColor = [UIColor whiteColor];
         g_circleLabel.font = [UIFont systemFontOfSize:14];
         [g_menuPanel addSubview:g_circleLabel];
 
         UIButton *btnMinus = [UIButton buttonWithType:UIButtonTypeSystem];
-        btnMinus.frame = CGRectMake(w - 115, startY + 116, 42, 30);
+        btnMinus.frame = CGRectMake(w - 115, startY + 142, 42, 28);
         btnMinus.backgroundColor = [UIColor colorWithRed:0.2 green:0.2 blue:0.24 alpha:1.0];
         btnMinus.layer.cornerRadius = 6;
         [btnMinus setTitle:@"-" forState:UIControlStateNormal];
@@ -557,7 +710,7 @@ static PassthroughWindow *g_win = nil;
         [g_menuPanel addSubview:btnMinus];
 
         UIButton *btnPlus = [UIButton buttonWithType:UIButtonTypeSystem];
-        btnPlus.frame = CGRectMake(w - 65, startY + 116, 42, 30);
+        btnPlus.frame = CGRectMake(w - 65, startY + 142, 42, 28);
         btnPlus.backgroundColor = [UIColor colorWithRed:0.2 green:0.2 blue:0.24 alpha:1.0];
         btnPlus.layer.cornerRadius = 6;
         [btnPlus setTitle:@"+" forState:UIControlStateNormal];
@@ -566,9 +719,9 @@ static PassthroughWindow *g_win = nil;
         [btnPlus addTarget:self action:@selector(increaseCircle) forControlEvents:UIControlEventTouchUpInside];
         [g_menuPanel addSubview:btnPlus];
 
-        // 5. Quét class đang có instance trong trận
+        // 6. Quét class đang có instance trong trận
         UIButton *btnScan = [UIButton buttonWithType:UIButtonTypeSystem];
-        btnScan.frame = CGRectMake(20, startY + 154, w - 40, 32);
+        btnScan.frame = CGRectMake(20, startY + 178, w - 40, 30);
         btnScan.backgroundColor = [UIColor colorWithRed:0.14 green:0.24 blue:0.16 alpha:1.0];
         btnScan.layer.cornerRadius = 6;
         btnScan.layer.borderWidth = 1;
@@ -580,8 +733,8 @@ static PassthroughWindow *g_win = nil;
         [g_menuPanel addSubview:btnScan];
 
         // --- TAB DEBUG (TRẠNG THÁI) ---
-        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 194, w - 40, 165)];
-        g_debugLabel.numberOfLines = 9;
+        g_debugLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, startY + 214, w - 40, 180)];
+        g_debugLabel.numberOfLines = 10;
         g_debugLabel.textColor = [UIColor yellowColor];
         g_debugLabel.font = [UIFont fontWithName:@"Courier" size:11];
         g_debugLabel.text = @"[Debug]\nDang cho hook...";
@@ -589,8 +742,9 @@ static PassthroughWindow *g_win = nil;
 
         [g_win.rootViewController.view addSubview:g_menuPanel];
 
-        // Cập nhật Debug & banner hook mỗi 1 giây
-        [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        // Cập nhật Debug, banner hook & Auto-Update mỗi 2 giây
+        [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+            AutoRefreshMatchEntities();
             [self refreshHookBanner];
             [self refreshDebugText];
         }];
@@ -602,6 +756,11 @@ static PassthroughWindow *g_win = nil;
 - (void)toggleESP:(UISwitch *)s { g_ESP = s.isOn; }
 - (void)toggleAimbot:(UISwitch *)s { g_Aimbot = s.isOn; }
 - (void)toggleBypass:(UISwitch *)s { g_Bypass = s.isOn; }
+- (void)toggleAutoUpdate:(UISwitch *)s {
+    g_AutoUpdate = s.isOn;
+    AutoRefreshMatchEntities();
+    [self refreshDebugText];
+}
 
 - (void)updateCenterCircleInOverlay {
     if (!g_espOverlay || !g_win) return;
