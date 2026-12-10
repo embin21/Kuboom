@@ -30,6 +30,8 @@ bool g_Bypass = false;
 
 static volatile int g_updateCalls = 0;
 static volatile int g_validateCalls = 0;
+static BOOL g_hookInstalled = NO;
+static NSString *g_hookStatusText = @"Hook: Dang cho khoi tao...";
 
 // Bán kính vòng tròn tâm (có thể tăng/giảm trong menu)
 static CGFloat g_circleRadius = 18.0;
@@ -94,7 +96,7 @@ static bool hook_ValidatePVPDamage(void* instance, void* a, void* b) {
 }
 
 static void InstallHooks(void) {
-    if (g_base != 0) return;
+    if (g_hookInstalled) return;
 
     for (uint32_t i = 0; i < _dyld_image_count(); i++) {
         const char *name = _dyld_get_image_name(i);
@@ -104,6 +106,7 @@ static void InstallHooks(void) {
         }
     }
     if (g_base == 0) {
+        g_hookStatusText = @"Hook: Loi - Khong tim thay UnityFramework";
         NSLog(@"[Kuboom] Loi: Khong tim thay UnityFramework!");
         return;
     }
@@ -111,6 +114,8 @@ static void InstallHooks(void) {
     MSHookFunction((void*)(g_base + RVA_PLAYER_UPDATE), (void*)hook_PlayerController_Update, (void**)&orig_PlayerController_Update);
     MSHookFunction((void*)(g_base + RVA_VALIDATE_PVP), (void*)hook_ValidatePVPDamage, (void**)&orig_ValidatePVPDamage);
 
+    g_hookInstalled = YES;
+    g_hookStatusText = [NSString stringWithFormat:@"Hook: OK (Base 0x%lx)", g_base];
     NSLog(@"[Kuboom] Da Hook PlayerUpdate va Bypass! Base: 0x%lx", g_base);
 }
 
@@ -128,8 +133,9 @@ static void InstallHooks(void) {
 static UIButton *g_fab = nil;
 static UIView *g_menuPanel = nil;
 static UIView *g_espOverlay = nil;
-static UILabel *g_debugLabel = nil; // Label hiển thị trạng thái
+static UILabel *g_debugLabel = nil; // Label hiển thị trạng thái trong menu
 static UILabel *g_circleLabel = nil; // Label hiển thị bán kính Circle
+static UILabel *g_hookBannerLabel = nil; // Thông báo hook hiển thị trên màn hình
 static CAShapeLayer *g_centerCircleLayer = nil; // Vòng tròn tâm xác nhận overlay
 
 @interface PassthroughWindow : UIWindow
@@ -151,6 +157,7 @@ static PassthroughWindow *g_win = nil;
 - (void)toggleMenu;
 - (void)decreaseCircle;
 - (void)increaseCircle;
+- (void)handleDrag:(UIPanGestureRecognizer *)gesture;
 @end
 
 @implementation KuboomMenu
@@ -160,6 +167,50 @@ static PassthroughWindow *g_win = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{ inst = [KuboomMenu new]; });
     return inst;
+}
+
+- (void)handleDrag:(UIPanGestureRecognizer *)gesture {
+    UIView *target = gesture.view;
+    if (!target || !target.superview) return;
+
+    CGPoint translation = [gesture translationInView:target.superview];
+    CGPoint newCenter = CGPointMake(target.center.x + translation.x, target.center.y + translation.y);
+
+    CGFloat halfW = target.bounds.size.width * 0.5;
+    CGFloat halfH = target.bounds.size.height * 0.5;
+    CGFloat maxW = target.superview.bounds.size.width;
+    CGFloat maxH = target.superview.bounds.size.height;
+
+    newCenter.x = MAX(halfW + 6.0, MIN(maxW - halfW - 6.0, newCenter.x));
+    newCenter.y = MAX(halfH + 6.0, MIN(maxH - halfH - 6.0, newCenter.y));
+
+    target.center = newCenter;
+    [gesture setTranslation:CGPointZero inView:target.superview];
+}
+
+- (void)setupHookBanner {
+    if (!g_win || g_hookBannerLabel) return;
+
+    g_hookBannerLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, 340, 26)];
+    g_hookBannerLabel.backgroundColor = [UIColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:0.75];
+    g_hookBannerLabel.textColor = [UIColor greenColor];
+    g_hookBannerLabel.font = [UIFont fontWithName:@"Menlo-Bold" size:11] ?: [UIFont boldSystemFontOfSize:11];
+    g_hookBannerLabel.layer.cornerRadius = 6;
+    g_hookBannerLabel.layer.borderWidth = 1;
+    g_hookBannerLabel.layer.borderColor = [UIColor greenColor].CGColor;
+    g_hookBannerLabel.clipsToBounds = YES;
+    g_hookBannerLabel.textAlignment = NSTextAlignmentLeft;
+    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d", g_hookStatusText, g_updateCalls, g_validateCalls];
+    g_hookBannerLabel.userInteractionEnabled = NO;
+
+    [g_win.rootViewController.view addSubview:g_hookBannerLabel];
+    [g_win.rootViewController.view bringSubviewToFront:g_hookBannerLabel];
+}
+
+- (void)refreshHookBanner {
+    if (!g_hookBannerLabel) return;
+    g_hookBannerLabel.text = [NSString stringWithFormat:@" %@ | Upd:%d Val:%d Plr:%d",
+        g_hookStatusText, g_updateCalls, g_validateCalls, g_playerCount];
 }
 
 - (void)setupUI {
@@ -182,6 +233,8 @@ static PassthroughWindow *g_win = nil;
         [g_win makeKeyAndVisible];
     }
 
+    [self setupHookBanner];
+
     CGFloat screenW = g_win.bounds.size.width;
     if (!g_fab) {
         g_fab = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -193,9 +246,13 @@ static PassthroughWindow *g_win = nil;
         [g_fab setTitle:@"K" forState:UIControlStateNormal];
         [g_fab setTitleColor:[UIColor greenColor] forState:UIControlStateNormal];
         [g_fab addTarget:self action:@selector(toggleMenu) forControlEvents:UIControlEventTouchUpInside];
+
+        UIPanGestureRecognizer *fabPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+        [g_fab addGestureRecognizer:fabPan];
     }
     [g_win.rootViewController.view addSubview:g_fab];
     [g_win.rootViewController.view bringSubviewToFront:g_fab];
+    [self refreshHookBanner];
 }
 
 - (void)refreshCircleLabel {
@@ -223,6 +280,9 @@ static PassthroughWindow *g_win = nil;
         g_menuPanel.layer.cornerRadius = 12;
         g_menuPanel.layer.borderWidth = 1;
         g_menuPanel.layer.borderColor = [UIColor greenColor].CGColor;
+
+        UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handleDrag:)];
+        [g_menuPanel addGestureRecognizer:panelPan];
 
         UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(0, 15, w, 30)];
         title.text = @"KUBOOM MENU";
@@ -303,8 +363,9 @@ static PassthroughWindow *g_win = nil;
 
         [g_win.rootViewController.view addSubview:g_menuPanel];
 
-        // Cập nhật Debug mỗi 1 giây
+        // Cập nhật Debug & banner hook mỗi 1 giây
         [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+            [self refreshHookBanner];
             g_debugLabel.text = [NSString stringWithFormat:
                 @"[Debug]\nBase: 0x%lx\nPlayers: %d | Upd: %d | Val: %d\nESP: %@ | Aim: %@ | R: %.0f\nBypass: %@",
                 g_base, g_playerCount, g_updateCalls, g_validateCalls,
@@ -353,6 +414,7 @@ static PassthroughWindow *g_win = nil;
     g_espOverlay.userInteractionEnabled = NO;
     [g_win.rootViewController.view insertSubview:g_espOverlay atIndex:0];
     [self updateCenterCircleInOverlay];
+    [self setupHookBanner];
 
     [NSTimer scheduledTimerWithTimeInterval:0.02 repeats:YES block:^(NSTimer * _Nonnull timer) {
         // Xóa khung cũ
@@ -366,6 +428,7 @@ static PassthroughWindow *g_win = nil;
             }
         }
         [self updateCenterCircleInOverlay];
+        [self refreshHookBanner];
 
         if (!g_ESP || g_base == 0) return;
 
